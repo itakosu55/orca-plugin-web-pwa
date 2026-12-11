@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { UpstreamHealthStatus } from "./protocol.ts";
+import { buildDerivedPwaIconsFromPng, readPngDimensions } from "./png.ts";
+import type { IconSource, UpstreamHealthStatus } from "./protocol.ts";
 
 export interface ProxyRuntimeConfig {
   proxyPort: number;
@@ -13,6 +15,8 @@ export interface ProxyRuntimeConfig {
   themeColor: string;
   backgroundColor: string;
   customIconPath: string | null;
+  localOrcaIconPath?: string | null;
+  iconSource?: IconSource;
 }
 
 const HTML_INJECTION_PATHS = new Set(["/", "/index.html", "/web-index.html"]);
@@ -54,7 +58,15 @@ export function buildManifestJson(config: {
   shortName: string;
   themeColor: string;
   backgroundColor: string;
+  iconVersion?: string;
+  iconSizes?: {
+    icon192?: string;
+    icon512?: string;
+    iconMaskable512?: string;
+  };
 }): string {
+  const version = config.iconVersion ?? "default";
+  const query = `?v=${encodeURIComponent(version)}`;
   const manifest = {
     id: "/",
     name: config.appName,
@@ -67,20 +79,20 @@ export function buildManifestJson(config: {
     theme_color: config.themeColor,
     icons: [
       {
-        src: "/pwa-icons/icon-192.png",
-        sizes: "192x192",
+        src: `/pwa-icons/icon-192.png${query}`,
+        sizes: config.iconSizes?.icon192 ?? "192x192",
         type: "image/png",
         purpose: "any"
       },
       {
-        src: "/pwa-icons/icon-512.png",
-        sizes: "512x512",
+        src: `/pwa-icons/icon-512.png${query}`,
+        sizes: config.iconSizes?.icon512 ?? "512x512",
         type: "image/png",
         purpose: "any"
       },
       {
-        src: "/pwa-icons/icon-maskable-512.png",
-        sizes: "512x512",
+        src: `/pwa-icons/icon-maskable-512.png${query}`,
+        sizes: config.iconSizes?.iconMaskable512 ?? "512x512",
         type: "image/png",
         purpose: "maskable"
       }
@@ -108,19 +120,166 @@ export function buildServiceWorkerJs(): string {
   ].join("\n");
 }
 
+const UPSTREAM_PWA_LINK_RELS = new Set([
+  "icon",
+  "shortcut",
+  "apple-touch-icon",
+  "manifest"
+]);
+
+function isUpstreamPwaLinkTag(attrsText: string): boolean {
+  const attrRe = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let match: RegExpExecArray | null;
+  while ((match = attrRe.exec(attrsText)) !== null) {
+    if (match[1].toLowerCase() !== "rel") {
+      continue;
+    }
+    const rawRel = (match[2] ?? match[3] ?? match[4] ?? "").trim().toLowerCase();
+    const tokens = rawRel.split(/\s+/).filter(Boolean);
+    if (
+      tokens.includes("icon") ||
+      tokens.includes("apple-touch-icon") ||
+      tokens.includes("manifest") ||
+      (tokens.includes("shortcut") && tokens.includes("icon"))
+    ) {
+      return true;
+    }
+    if (tokens.some((t) => UPSTREAM_PWA_LINK_RELS.has(t) && t !== "shortcut")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripUpstreamPwaLinks(html: string): string {
+  const lower = html.toLowerCase();
+  const parts: string[] = [];
+  let i = 0;
+
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) {
+      parts.push(html.slice(i));
+      break;
+    }
+    if (lt > i) {
+      parts.push(html.slice(i, lt));
+      i = lt;
+    }
+
+    if (lower.startsWith("<!--", i)) {
+      const endComment = lower.indexOf("-->", i + 4);
+      const endIdx = endComment < 0 ? html.length : endComment + 3;
+      parts.push(html.slice(i, endIdx));
+      i = endIdx;
+      continue;
+    }
+
+    const rawTagMatch = /^<(script|style)(?=[\s/>])/i.exec(html.slice(i, i + 16));
+    if (rawTagMatch) {
+      const tagName = rawTagMatch[1].toLowerCase();
+      const openEnd = html.indexOf(">", i);
+      if (openEnd < 0) {
+        parts.push(html.slice(i));
+        break;
+      }
+      const closeIdx = lower.indexOf(`</${tagName}`, openEnd + 1);
+      if (closeIdx < 0) {
+        parts.push(html.slice(i));
+        break;
+      }
+      const closeEnd = html.indexOf(">", closeIdx);
+      const endIdx = closeEnd < 0 ? html.length : closeEnd + 1;
+      parts.push(html.slice(i, endIdx));
+      i = endIdx;
+      continue;
+    }
+
+    if (/^<link(?=[\s/>])/i.test(html.slice(i, i + 8))) {
+      let quote: string | null = null;
+      let j = i + 5;
+      while (j < html.length) {
+        const ch = html[j];
+        if (quote) {
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === ">") {
+          break;
+        }
+        j += 1;
+      }
+      if (j >= html.length) {
+        parts.push(html.slice(i));
+        break;
+      }
+      const attrsText = html.slice(i + 5, j);
+      if (isUpstreamPwaLinkTag(attrsText)) {
+        i = j + 1;
+        while (i < html.length && (html[i] === " " || html[i] === "\t")) {
+          i += 1;
+        }
+        if (html[i] === "\r") i += 1;
+        if (html[i] === "\n") i += 1;
+        continue;
+      }
+      parts.push(html.slice(i, j + 1));
+      i = j + 1;
+      continue;
+    }
+
+    parts.push("<");
+    i += 1;
+  }
+
+  return parts.join("");
+}
+
 export function rewriteHtmlForPwa(
   html: string,
-  config: { appName: string; themeColor: string }
+  config: {
+    appName: string;
+    themeColor: string;
+    iconSource?: IconSource;
+    iconVersion?: string;
+    iconSizes?: {
+      icon192?: string;
+      icon512?: string;
+      appleTouchIcon?: string;
+    };
+  }
 ): string {
   const escapedName = escapeHtml(config.appName);
   const escapedTheme = escapeHtml(config.themeColor);
   const titleTag = `<title>${escapedName}</title>`;
+  const iconSource = config.iconSource ?? "bundled";
+  const version = config.iconVersion ?? "default";
+  const query = `?v=${encodeURIComponent(version)}`;
+  const size192 = escapeHtml(config.iconSizes?.icon192 ?? "192x192");
+  const size512 = escapeHtml(config.iconSizes?.icon512 ?? "512x512");
+  const sizeApple = escapeHtml(config.iconSizes?.appleTouchIcon ?? "180x180");
 
   let hasTitle = false;
   let updated = html.replace(/<title\b[^>]*>[\s\S]*?<\/title>/i, () => {
     hasTitle = true;
     return titleTag;
   });
+
+  // Remove any upstream icon/manifest links so our active PWA icons take precedence cleanly.
+  updated = stripUpstreamPwaLinks(updated);
+
+  const iconLinks =
+    iconSource === "bundled"
+      ? [
+          `<link rel="icon" type="image/svg+xml" href="./pwa-icons/icon.svg${query}" />`,
+          `<link rel="icon" type="image/png" sizes="${size192}" href="./pwa-icons/icon-192.png${query}" />`,
+          `<link rel="apple-touch-icon" sizes="${sizeApple}" href="./pwa-icons/apple-touch-icon.png${query}" />`
+        ]
+      : [
+          `<link rel="icon" type="image/png" sizes="${size192}" href="./pwa-icons/icon-192.png${query}" />`,
+          `<link rel="icon" type="image/png" sizes="${size512}" href="./pwa-icons/icon-512.png${query}" />`,
+          `<link rel="apple-touch-icon" sizes="${sizeApple}" href="./pwa-icons/apple-touch-icon.png${query}" />`
+        ];
 
   const injectedLines = [
     ...(hasTitle ? [] : [titleTag]),
@@ -129,10 +288,8 @@ export function rewriteHtmlForPwa(
     `<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />`,
     `<meta name="apple-mobile-web-app-title" content="${escapedName}" />`,
     `<meta name="theme-color" content="${escapedTheme}" />`,
-    `<link rel="manifest" href="./manifest.webmanifest" />`,
-    `<link rel="icon" type="image/svg+xml" href="./pwa-icons/icon.svg" />`,
-    `<link rel="icon" type="image/png" sizes="192x192" href="./pwa-icons/icon-192.png" />`,
-    `<link rel="apple-touch-icon" sizes="180x180" href="./pwa-icons/apple-touch-icon.png" />`,
+    `<link rel="manifest" href="./manifest.webmanifest${query}" />`,
+    ...iconLinks,
     `<script>if ('serviceWorker' in navigator) { navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {}); }</script>`
   ];
   const injection = `${injectedLines.join("\n    ")}\n  `;
@@ -155,6 +312,42 @@ interface StaticAssetMap {
   icon512: Buffer;
   iconMaskable512: Buffer;
   appleTouchIcon: Buffer;
+}
+
+interface ActiveIconAssets {
+  cacheKey: string;
+  iconSource: IconSource;
+  versionHash: string;
+  faviconIco: Buffer;
+  iconSvg: Buffer | null;
+  icon192: Buffer;
+  icon512: Buffer;
+  iconMaskable512: Buffer;
+  appleTouchIcon: Buffer;
+  sizes: {
+    icon192: string;
+    icon512: string;
+    iconMaskable512: string;
+    appleTouchIcon: string;
+  };
+}
+
+function formatPngSize(buf: Buffer, fallback: string): string {
+  const dims = readPngDimensions(buf);
+  return dims ? `${dims.width}x${dims.height}` : fallback;
+}
+
+function resolveEffectiveIconCandidates(
+  config: ProxyRuntimeConfig
+): Array<{ iconSource: Exclude<IconSource, "bundled">; filePath: string }> {
+  const candidates: Array<{ iconSource: Exclude<IconSource, "bundled">; filePath: string }> = [];
+  if (config.customIconPath) {
+    candidates.push({ iconSource: "custom", filePath: config.customIconPath });
+  }
+  if (config.localOrcaIconPath && config.iconSource !== "bundled") {
+    candidates.push({ iconSource: "local_orca", filePath: config.localOrcaIconPath });
+  }
+  return candidates;
 }
 
 function loadAssetsFromDisk(assetsDir: string): StaticAssetMap {
@@ -233,6 +426,8 @@ export class PwaReverseProxy {
   private config: ProxyRuntimeConfig;
   private readonly assets: StaticAssetMap;
   private readonly logger: (msg: string) => void;
+  private cachedIcons: ActiveIconAssets | null = null;
+  private readonly versionedIconSets = new Map<string, ActiveIconAssets>();
   private server: http.Server | null = null;
   private startingServer: http.Server | null = null;
   private startPromise: Promise<void> | null = null;
@@ -441,20 +636,115 @@ export class PwaReverseProxy {
     });
   }
 
-  private readPngIcon(fallback: Buffer): Buffer {
-    const customPath = this.config.customIconPath;
-    if (!customPath) {
-      return fallback;
+  private getBundledIconAssets(cacheKey: string): ActiveIconAssets {
+    const hash = createHash("sha256")
+      .update("bundled\0")
+      .update(this.assets.icon192)
+      .update(this.assets.icon512)
+      .update(this.assets.iconMaskable512)
+      .update(this.assets.appleTouchIcon)
+      .update(this.assets.iconSvg)
+      .update(this.assets.favicon)
+      .digest("hex")
+      .slice(0, 10);
+
+    return {
+      cacheKey,
+      iconSource: "bundled",
+      versionHash: hash,
+      faviconIco: this.assets.favicon,
+      iconSvg: this.assets.iconSvg,
+      icon192: this.assets.icon192,
+      icon512: this.assets.icon512,
+      iconMaskable512: this.assets.iconMaskable512,
+      appleTouchIcon: this.assets.appleTouchIcon,
+      sizes: {
+        icon192: formatPngSize(this.assets.icon192, "192x192"),
+        icon512: formatPngSize(this.assets.icon512, "512x512"),
+        iconMaskable512: formatPngSize(this.assets.iconMaskable512, "512x512"),
+        appleTouchIcon: formatPngSize(this.assets.appleTouchIcon, "180x180")
+      }
+    };
+  }
+
+  private rememberVersionedIconSet(assets: ActiveIconAssets): void {
+    this.versionedIconSets.delete(assets.versionHash);
+    this.versionedIconSets.set(assets.versionHash, assets);
+    while (this.versionedIconSets.size > 6) {
+      const oldestKey = this.versionedIconSets.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.versionedIconSets.delete(oldestKey);
     }
-    try {
-      return fs.readFileSync(customPath);
-    } catch {
-      return fallback;
+  }
+
+  private resolveActiveIconAssets(config: ProxyRuntimeConfig = this.config): ActiveIconAssets {
+    const candidates = resolveEffectiveIconCandidates(config);
+    const maxIconBytes = 10 * 1024 * 1024;
+
+    for (const candidate of candidates) {
+      try {
+        const stat = fs.statSync(candidate.filePath);
+        if (!stat.isFile()) {
+          throw new Error("path is not a regular file");
+        }
+        if (stat.size < 33 || stat.size > maxIconBytes) {
+          throw new Error("file size must be between 33 bytes and 10 MiB");
+        }
+        const cacheKey = `${candidate.iconSource}\0${candidate.filePath}\0${config.backgroundColor}\0${stat.dev}\0${stat.ino}\0${stat.mtimeMs}\0${stat.ctimeMs}\0${stat.size}`;
+        if (this.cachedIcons && this.cachedIcons.cacheKey === cacheKey) {
+          return this.cachedIcons;
+        }
+
+        const sourceBuf = fs.readFileSync(candidate.filePath);
+        const derived = buildDerivedPwaIconsFromPng(sourceBuf, {
+          backgroundColor: config.backgroundColor
+        });
+        const versionHash = createHash("sha256")
+          .update(candidate.iconSource)
+          .update("\0")
+          .update(sourceBuf)
+          .update("\0")
+          .update(config.backgroundColor)
+          .digest("hex")
+          .slice(0, 10);
+
+        const active: ActiveIconAssets = {
+          cacheKey,
+          iconSource: candidate.iconSource,
+          versionHash,
+          faviconIco: derived.faviconIco,
+          iconSvg: null,
+          icon192: derived.icon192,
+          icon512: derived.icon512,
+          iconMaskable512: derived.iconMaskable512,
+          appleTouchIcon: derived.appleTouchIcon,
+          sizes: derived.sizes
+        };
+        this.cachedIcons = active;
+        this.rememberVersionedIconSet(active);
+        return active;
+      } catch (err) {
+        this.logger(
+          `Failed to load ${candidate.iconSource} icon from ${candidate.filePath}; trying next fallback: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+      }
     }
+
+    const bundledKey = `bundled\0${config.backgroundColor}`;
+    if (this.cachedIcons && this.cachedIcons.cacheKey === bundledKey) {
+      return this.cachedIcons;
+    }
+    const bundled = this.getBundledIconAssets(bundledKey);
+    this.cachedIcons = bundled;
+    this.rememberVersionedIconSet(bundled);
+    return bundled;
   }
 
   private tryServePwaAsset(
     pathname: string,
+    searchParams: URLSearchParams,
     method: string,
     res: http.ServerResponse
   ): boolean {
@@ -478,30 +768,73 @@ export class PwaReverseProxy {
       return true;
     };
 
+    if (pathname === "/sw.js") {
+      return sendBuffer(
+        Buffer.from(buildServiceWorkerJs(), "utf8"),
+        "application/javascript; charset=utf-8",
+        { "Service-Worker-Allowed": "/" }
+      );
+    }
+
+    if (
+      pathname !== "/manifest.webmanifest" &&
+      pathname !== "/favicon.ico" &&
+      pathname !== "/pwa-icons/icon.svg" &&
+      pathname !== "/pwa-icons/icon-192.png" &&
+      pathname !== "/pwa-icons/icon-512.png" &&
+      pathname !== "/pwa-icons/icon-maskable-512.png" &&
+      pathname !== "/pwa-icons/apple-touch-icon.png"
+    ) {
+      return false;
+    }
+
+    const currentIcons = this.resolveActiveIconAssets(this.config);
+    const requestedVersion = searchParams.get("v");
+    let activeIcons: ActiveIconAssets = currentIcons;
+    if (requestedVersion && requestedVersion !== currentIcons.versionHash) {
+      const pinned = this.versionedIconSets.get(requestedVersion);
+      if (pinned) {
+        activeIcons = pinned;
+      } else {
+        res.writeHead(302, {
+          Location: `${pathname}?v=${encodeURIComponent(currentIcons.versionHash)}`,
+          "Cache-Control": "no-cache"
+        });
+        res.end();
+        return true;
+      }
+    }
+
     switch (pathname) {
       case "/manifest.webmanifest":
         return sendBuffer(
-          Buffer.from(buildManifestJson(this.config), "utf8"),
+          Buffer.from(
+            buildManifestJson({
+              ...this.config,
+              iconVersion: activeIcons.versionHash,
+              iconSizes: activeIcons.sizes
+            }),
+            "utf8"
+          ),
           "application/manifest+json; charset=utf-8"
         );
-      case "/sw.js":
-        return sendBuffer(
-          Buffer.from(buildServiceWorkerJs(), "utf8"),
-          "application/javascript; charset=utf-8",
-          { "Service-Worker-Allowed": "/" }
-        );
       case "/favicon.ico":
-        return sendBuffer(this.assets.favicon, "image/x-icon");
+        return sendBuffer(activeIcons.faviconIco, "image/x-icon");
       case "/pwa-icons/icon.svg":
-        return sendBuffer(this.assets.iconSvg, "image/svg+xml; charset=utf-8");
+        if (!activeIcons.iconSvg) {
+          res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+          res.end(isHead ? undefined : "Not Found");
+          return true;
+        }
+        return sendBuffer(activeIcons.iconSvg, "image/svg+xml; charset=utf-8");
       case "/pwa-icons/icon-192.png":
-        return sendBuffer(this.readPngIcon(this.assets.icon192), "image/png");
+        return sendBuffer(activeIcons.icon192, "image/png");
       case "/pwa-icons/icon-512.png":
-        return sendBuffer(this.readPngIcon(this.assets.icon512), "image/png");
+        return sendBuffer(activeIcons.icon512, "image/png");
       case "/pwa-icons/icon-maskable-512.png":
-        return sendBuffer(this.readPngIcon(this.assets.iconMaskable512), "image/png");
+        return sendBuffer(activeIcons.iconMaskable512, "image/png");
       case "/pwa-icons/apple-touch-icon.png":
-        return sendBuffer(this.readPngIcon(this.assets.appleTouchIcon), "image/png");
+        return sendBuffer(activeIcons.appleTouchIcon, "image/png");
       default:
         return false;
     }
@@ -509,9 +842,9 @@ export class PwaReverseProxy {
 
   private handleHttpRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
     const rawUrl = req.url ?? "/";
-    let pathname = "/";
+    let parsedUrl: URL;
     try {
-      pathname = new URL(rawUrl, "http://127.0.0.1").pathname;
+      parsedUrl = new URL(rawUrl, "http://127.0.0.1");
     } catch {
       res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
       res.end("Bad Request");
@@ -519,11 +852,11 @@ export class PwaReverseProxy {
     }
 
     const method = (req.method ?? "GET").toUpperCase();
-    if (this.tryServePwaAsset(pathname, method, res)) {
+    if (this.tryServePwaAsset(parsedUrl.pathname, parsedUrl.searchParams, method, res)) {
       return;
     }
 
-    const isHtmlCandidate = method === "GET" && HTML_INJECTION_PATHS.has(pathname);
+    const isHtmlCandidate = method === "GET" && HTML_INJECTION_PATHS.has(parsedUrl.pathname);
     const snapshotConfig = { ...this.config };
 
     const upstreamReq = http.request(
@@ -585,7 +918,14 @@ export class PwaReverseProxy {
             return;
           }
           const originalHtml = Buffer.concat(chunks).toString("utf8");
-          const rewritten = rewriteHtmlForPwa(originalHtml, snapshotConfig);
+          const activeIcons = this.resolveActiveIconAssets(snapshotConfig);
+          const rewritten = rewriteHtmlForPwa(originalHtml, {
+            appName: snapshotConfig.appName,
+            themeColor: snapshotConfig.themeColor,
+            iconSource: activeIcons.iconSource,
+            iconVersion: activeIcons.versionHash,
+            iconSizes: activeIcons.sizes
+          });
           const outBuf = Buffer.from(rewritten, "utf8");
           const outHeaders = buildFilteredResponseHeaders(upstreamRes.headers);
           for (const h of [

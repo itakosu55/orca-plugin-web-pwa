@@ -15,7 +15,8 @@ Orca Desktop serves Orca Web locally over plain HTTP/WS (`http://127.0.0.1:6768/
 - **Loopback-only PWA reverse proxy (`127.0.0.1:6769` by default)**:
   - Proxies HTTP assets and bidirectional WebSocket (`Upgrade`) traffic transparently to upstream `127.0.0.1:6768`.
   - Rewrites HTML on `/`, `/index.html`, and `/web-index.html` with HTML-escaped `<title>`, PWA meta tags, `manifest.webmanifest`, Apple touch icon, and a lightweight pass-through Service Worker registration.
-  - Serves dynamic `/manifest.webmanifest`, `/sw.js`, `/favicon.ico`, and `/pwa-icons/*` (with optional `customIconPath` PNG override).
+  - Serves dynamic `/manifest.webmanifest`, `/sw.js`, `/favicon.ico`, and `/pwa-icons/*` with cache-busted `?v=` URLs, exact PNG dimensions, and safe-zone `maskable` icon framing.
+  - Resolves PWA icons in priority order: `customIconPath` > local Orca official icon auto-detection (`useLocalOrcaIcon`, enabled by default) > bundled fallback icons.
 - **Device-named or custom PWA identity**:
   - Leaves `appName` blank to automatically use your machine's device name (`Tailscale Self.HostName` first, `os.hostname()` fallback), or set a custom `appName` and `shortName`.
 - **Tailscale Serve integration with strict port-collision guard**:
@@ -33,8 +34,9 @@ Orca Desktop serves Orca Web locally over plain HTTP/WS (`http://127.0.0.1:6768/
 ## Architecture
 
 - [`orca-plugin.json`](orca-plugin.json): Manifest v2 (`execution: "trusted-worker"`, `pluginApi: 1`, `engines.orca: ">=1.4.274"`) declaring settings, commands, status bar item, declarative components panel, and minimal capabilities (`settings:own`, `storage:own`, `notifications:show`).
-- [`src/config.ts`](src/config.ts): Settings validation/normalization, device-name resolution (`appName` / `shortName`), custom PNG signature validation, and public HTTPS/WSS URL formatting.
-- [`src/proxy.ts`](src/proxy.ts): Zero-dependency `node:http` + `node:net` reverse proxy bound to `127.0.0.1`, HTML title/head injection (`Accept-Encoding: identity` + exact `Content-Length`), live manifest/SW/icon endpoints, and raw-socket bidirectional WebSocket `Upgrade` relay.
+- [`src/config.ts`](src/config.ts): Settings validation/normalization, device-name resolution (`appName` / `shortName`), local Orca icon auto-detection, custom PNG validation, and public HTTPS/WSS URL formatting.
+- [`src/png.ts`](src/png.ts): Pure-Node PNG decoder/resizer/encoder (`node:zlib`) generating exact `192x192`, `512x512`, `180x180`, and centered opaque `512x512` maskable icons without external dependencies.
+- [`src/proxy.ts`](src/proxy.ts): Zero-dependency `node:http` + `node:net` reverse proxy bound to `127.0.0.1`, HTML title/head injection (`Accept-Encoding: identity` + exact `Content-Length`), live manifest/SW/icon endpoints with `?v=` cache busting, and raw-socket bidirectional WebSocket `Upgrade` relay.
 - [`src/tailscale.ts`](src/tailscale.ts): `tailscale status --json` & `tailscale serve status --json` parser, port-collision guard, and per-port `tailscale serve --bg --yes --https=<port>` / `tailscale serve --https=<port> off` manager.
 - [`src/pairing.ts`](src/pairing.ts): Wrapper around `orca pair --address wss://... --json` returning ephemeral HTTPS pairing links without logging or persisting tokens.
 - [`src/main.ts`](src/main.ts): Orca worker lifecycle (`activate` / `deactivate`), live settings reload, status bar updates, commands, and panel RPC handlers.
@@ -64,7 +66,15 @@ orca plugin enable web-pwa --approve <fingerprint>
 - **Android Chrome**: Open the menu and tap **Install app** / **Add to Home screen**.
 - **iOS / iPadOS Safari**: Tap **Share -> Add to Home Screen**.
 
-> **Note**: Browsers cache the installed app's launcher name and icon at install time. If you change `appName`, `shortName`, or `customIconPath` later, uninstall and re-install the PWA on the client device to refresh its home-screen metadata.
+> **Note**: Browsers cache the installed app's launcher name and icon at install time. If you change `appName`, `shortName`, `useLocalOrcaIcon`, or `customIconPath` later, uninstall and re-install the PWA on the client device to refresh its home-screen metadata.
+
+## Icon Resolution Priority
+
+When serving `/manifest.webmanifest`, HTML `<link>` icon tags, `/favicon.ico`, and `/pwa-icons/*`, the proxy resolves the icon source in this order (without redistributing proprietary Orca assets in this MIT repository):
+
+1. **`customIconPath`** (highest priority): If set to an existing, valid PNG file, all required PWA icon sizes (`192x192`, `512x512`, `512x512` maskable, `180x180` Apple touch icon, and `favicon.ico`) are generated from it.
+2. **Local Orca official icon (`useLocalOrcaIcon: true`, default)**: Automatically detects the local Orca Desktop official `orca-ide.png` (checking `XDG_DATA_HOME` / `XDG_DATA_DIRS` and standard `/usr/share/icons/hicolor/{512x512,256x256,128x128}/apps/orca-ide.png`, `/usr/share/pixmaps/orca-ide.png`, and standard macOS/Windows install locations) and serves resized PNGs plus a centered, opaque `icon-maskable-512.png` designed for ChromeOS circular masking—without mixing in the globe `icon.svg`.
+3. **Bundled fallback icons**: Used when `useLocalOrcaIcon` is `false` or no local Orca icon is found on the host.
 
 ## Settings Reference
 
@@ -78,7 +88,8 @@ orca plugin enable web-pwa --approve <fingerprint>
 | `proxyPort` | integer | `6769` | Local loopback (`127.0.0.1`) port for the PWA reverse proxy (`1024`–`65535`). |
 | `upstreamPort` | integer | `6768` | Local loopback port where Orca Desktop serves Orca Web (`1`–`65535`). |
 | `autoManageTailscaleServe` | boolean | `false` | Opt-in: enable Serve for `httpsPort` on activate and turn off only `httpsPort` on deactivate. |
-| `customIconPath` | string | `""` | Optional local PNG file path to override built-in PWA PNG icons. |
+| `useLocalOrcaIcon` | boolean | `true` | Auto-detect and serve the local Orca Desktop official PNG icon when `customIconPath` is blank. |
+| `customIconPath` | string | `""` | Optional local PNG file path to override local Orca and bundled PWA PNG icons. |
 | `language` | string | `"auto"` | Display language (`"auto"`, `"en"`, `"ja"`). |
 | `orcaCliCommand` | string | `""` | Optional override for the `orca` CLI executable path. |
 | `tailscaleCommand` | string | `""` | Optional override for the `tailscale` CLI executable path. |

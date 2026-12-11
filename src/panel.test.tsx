@@ -15,7 +15,11 @@ function makeSnapshot(overrides: Partial<PluginStatusSnapshot> = {}): PluginStat
     proxyPort: 6769,
     upstreamPort: 6768,
     autoManageTailscaleServe: false,
+    useLocalOrcaIcon: true,
     customIconPath: null,
+    localOrcaIconPath: "/usr/share/icons/hicolor/512x512/apps/orca-ide.png",
+    iconSource: "local_orca",
+    activeIconPath: "/usr/share/icons/hicolor/512x512/apps/orca-ide.png",
     publicOrigin: "https://itako-orca-server.tailbb8253.ts.net:8443",
     publicUrl: "https://itako-orca-server.tailbb8253.ts.net:8443/",
     publicWebUrl: "https://itako-orca-server.tailbb8253.ts.net:8443/web-index.html",
@@ -108,6 +112,7 @@ describe("panel.tsx", () => {
       assert.ok(identityKv);
       const identityItems = identityKv.props.items as Array<{ label: string; value: string }>;
       assert.equal(identityItems[0].value, "itako-orca-server (Tailscale device name)");
+      assert.equal(identityItems[2].value, "Orca official icon (local)");
 
       await view.press({ text: "Enable Tailscale Serve" });
       assert.ok(view.find({ text: "HTTPS + PWA Active" }));
@@ -169,6 +174,10 @@ describe("panel.tsx", () => {
     try {
       assert.ok(view.find({ text: "ローカルのみ" }));
       assert.ok(view.find({ text: "Tailscale Serve を有効化" }));
+      const identityKv = view.findAll({ type: "KeyValue" })[0];
+      assert.ok(identityKv);
+      const identityItems = identityKv.props.items as Array<{ label: string; value: string }>;
+      assert.equal(identityItems[2].value, "Orca 公式アイコン（ローカル自動検出）");
       assert.deepEqual(view.errors, []);
       assert.deepEqual(view.warnings, []);
       assert.deepEqual(view.refusals, []);

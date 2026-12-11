@@ -13,10 +13,14 @@ declare namespace NodeJS {
 }
 
 declare interface Buffer extends Uint8Array {
-  toString(encoding?: string): string;
+  toString(encoding?: string, start?: number, end?: number): string;
   indexOf(value: number | string, byteOffset?: number): number;
   subarray(start?: number, end?: number): Buffer;
   equals(otherBuffer: Uint8Array): boolean;
+  readUInt32BE(offset: number): number;
+  writeUInt32BE(value: number, offset: number): number;
+  writeUInt16LE(value: number, offset: number): number;
+  copy(target: Uint8Array, targetStart?: number, sourceStart?: number, sourceEnd?: number): number;
 }
 
 declare const Buffer: {
@@ -25,6 +29,11 @@ declare const Buffer: {
   concat(list: readonly Uint8Array[]): Buffer;
   byteLength(string: string, encoding?: string): number;
 };
+
+declare module "node:zlib" {
+  export function deflateSync(buf: Uint8Array, options?: { level?: number }): Buffer;
+  export function inflateSync(buf: Uint8Array, options?: { maxOutputLength?: number }): Buffer;
+}
 
 declare module "node:crypto" {
   export interface Hash {
@@ -48,6 +57,10 @@ declare const process: {
 declare module "node:fs" {
   export interface Stats {
     size: number;
+    mtimeMs: number;
+    ctimeMs: number;
+    ino: number;
+    dev: number;
     isFile(): boolean;
     isDirectory(): boolean;
   }
@@ -55,6 +68,9 @@ declare module "node:fs" {
   export function statSync(path: string): Stats;
   export function readFileSync(path: string): Buffer;
   export function readFileSync(path: string, encoding: "utf8"): string;
+  export function writeFileSync(path: string, data: string | Uint8Array): void;
+  export function mkdtempSync(prefix: string): string;
+  export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void;
   export function openSync(path: string, flags: string): number;
   export function readSync(
     fd: number,
@@ -75,8 +91,11 @@ declare module "node:os" {
 declare module "node:path" {
   export const sep: string;
   export const delimiter: string;
+  export const posix: typeof import("node:path");
+  export const win32: typeof import("node:path");
   export function join(...paths: string[]): string;
   export function resolve(...paths: string[]): string;
+  export function isAbsolute(p: string): boolean;
   export function dirname(p: string): string;
   export function basename(p: string): string;
 }

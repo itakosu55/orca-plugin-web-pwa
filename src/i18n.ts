@@ -1,4 +1,4 @@
-import type { AppNameSource, PluginStatusSnapshot, ServePortState } from "./protocol.ts";
+import type { AppNameSource, IconSource, PluginStatusSnapshot, ServePortState } from "./protocol.ts";
 
 export type SupportedLocale = "en" | "ja";
 export type LanguageSetting = "auto" | SupportedLocale;
@@ -87,12 +87,16 @@ export interface Messages {
   identityCardDesc: string;
   labelAppName: string;
   labelShortName: string;
+  labelPwaIcon: string;
   labelPublicUrl: string;
   labelWssAddress: string;
   labelNotReady: string;
   sourceCustom: string;
   sourceTailscale: string;
   sourceHostname: string;
+  iconSourceCustom: string;
+  iconSourceLocalOrca: string;
+  iconSourceBundled: string;
   appNameWithSource: (name: string, sourceLabel: string) => string;
   openPublicUrl: string;
 
@@ -135,6 +139,7 @@ export interface Messages {
   labelProxyPort: string;
   labelUpstreamPort: string;
   labelAutoManageServe: string;
+  labelUseLocalOrcaIcon: string;
   labelThemeColor: string;
   labelBackgroundColor: string;
   labelCustomIcon: string;
@@ -193,12 +198,16 @@ const en: Messages = {
     "Device-named or custom PWA served over Tailscale HTTPS with live manifest & title injection.",
   labelAppName: "PWA Name",
   labelShortName: "Short Name",
+  labelPwaIcon: "PWA Icon",
   labelPublicUrl: "Public URL",
   labelWssAddress: "WSS Endpoint",
   labelNotReady: "Not available yet",
   sourceCustom: "custom",
   sourceTailscale: "Tailscale device name",
   sourceHostname: "OS hostname",
+  iconSourceCustom: "Custom icon",
+  iconSourceLocalOrca: "Orca official icon (local)",
+  iconSourceBundled: "Bundled fallback",
   appNameWithSource: (name, sourceLabel) => `${name} (${sourceLabel})`,
   openPublicUrl: "Open Public URL",
 
@@ -253,9 +262,10 @@ const en: Messages = {
   labelProxyPort: "Local Proxy Port",
   labelUpstreamPort: "Upstream Port",
   labelAutoManageServe: "Auto-manage Serve",
+  labelUseLocalOrcaIcon: "Local Orca Icon",
   labelThemeColor: "Theme Color",
   labelBackgroundColor: "Background Color",
-  labelCustomIcon: "Custom PNG Icon",
+  labelCustomIcon: "Active Icon Path",
   labelOrcaCli: "Orca CLI",
   labelTailscaleCli: "Tailscale CLI",
   valueEnabled: "Enabled (opt-in)",
@@ -321,12 +331,16 @@ const ja: Messages = {
     "デバイス名またはカスタム表示名付きの正規 PWA を Tailscale HTTPS 経由で配信します。",
   labelAppName: "PWA 表示名",
   labelShortName: "短縮名",
+  labelPwaIcon: "PWA アイコン",
   labelPublicUrl: "公開 URL",
   labelWssAddress: "WSS エンドポイント",
   labelNotReady: "まだ利用できません",
   sourceCustom: "カスタム名",
   sourceTailscale: "Tailscale デバイス名",
   sourceHostname: "OS ホスト名",
+  iconSourceCustom: "カスタムアイコン",
+  iconSourceLocalOrca: "Orca 公式アイコン（ローカル自動検出）",
+  iconSourceBundled: "同梱フォールバック",
   appNameWithSource: (name, sourceLabel) => `${name} (${sourceLabel})`,
   openPublicUrl: "公開 URL を開く",
 
@@ -381,9 +395,10 @@ const ja: Messages = {
   labelProxyPort: "ローカルプロキシポート",
   labelUpstreamPort: "上流ポート",
   labelAutoManageServe: "Serve 自動管理",
+  labelUseLocalOrcaIcon: "ローカル Orca アイコン",
   labelThemeColor: "テーマカラー",
   labelBackgroundColor: "背景色",
-  labelCustomIcon: "カスタム PNG アイコン",
+  labelCustomIcon: "使用中のアイコンパス",
   labelOrcaCli: "Orca CLI",
   labelTailscaleCli: "Tailscale CLI",
   valueEnabled: "有効（オプトイン）",
@@ -438,5 +453,17 @@ export function formatAppNameSource(locale: SupportedLocale, source: AppNameSour
       return m.sourceTailscale;
     case "hostname":
       return m.sourceHostname;
+  }
+}
+
+export function formatIconSource(locale: SupportedLocale, source: IconSource): string {
+  const m = getMessages(locale);
+  switch (source) {
+    case "custom":
+      return m.iconSourceCustom;
+    case "local_orca":
+      return m.iconSourceLocalOrca;
+    case "bundled":
+      return m.iconSourceBundled;
   }
 }

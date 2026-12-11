@@ -1,8 +1,12 @@
 import { assert, describe, mockHost, mountWorker, test } from "orca/testing";
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import type { CommandContext, OrcaWorkerApi, PanelRequestContext } from "orca/worker";
 import * as main from "./main.ts";
 import { WebPwaWorkerController } from "./main.ts";
+import { encodePngRgba } from "./png.ts";
 import type { PluginStatusSnapshot } from "./protocol.ts";
 import type { CliRunner } from "./tailscale.ts";
 
@@ -256,7 +260,8 @@ describe("main.ts worker controller", () => {
         error: null,
         checkedAtMs: 1_700_000_000_000
       }),
-      now: () => 1_700_000_000_000
+      now: () => 1_700_000_000_000,
+      localOrcaIconCandidates: []
     });
 
     try {
@@ -265,6 +270,8 @@ describe("main.ts worker controller", () => {
       const initial = await fake.request<PluginStatusSnapshot>("status");
       assert.equal(initial.appName, "itako-orca-server");
       assert.equal(initial.appNameSource, "tailscale");
+      assert.equal(initial.iconSource, "bundled");
+      assert.equal(initial.useLocalOrcaIcon, true);
       assert.equal(initial.tailscale.portState, "conflict");
       assert.equal(initial.proxy.running, true);
 
@@ -363,5 +370,85 @@ describe("main.ts worker controller", () => {
     await controller.stop();
     assert.equal(disabledArgs.length, 2);
     assert.deepEqual(disabledArgs[1], ["serve", "--https=9443", "off"]);
+  });
+
+  test("automatically wires local Orca icon to proxy and switches cleanly when useLocalOrcaIcon toggles", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `web-pwa-ctrl-icon-${process.pid}-`));
+    const localOrcaPng = path.join(tmpDir, "orca-ide.png");
+    const rgba = new Uint8Array(64 * 64 * 4);
+    for (let i = 0; i < rgba.length; i += 4) {
+      rgba[i] = 240;
+      rgba[i + 1] = 240;
+      rgba[i + 2] = 240;
+      rgba[i + 3] = 255;
+    }
+    fs.writeFileSync(localOrcaPng, encodePngRgba(64, 64, rgba));
+
+    const fake = makeFakeHostApi(
+      {
+        httpsPort: 8443,
+        proxyPort: 16899,
+        upstreamPort: 16898,
+        autoManageTailscaleServe: false
+      },
+      []
+    );
+
+    const controller = new WebPwaWorkerController(fake.orca, {
+      cliRunner: makeCliRunner({}),
+      upstreamChecker: async (port) => ({
+        reachable: true,
+        url: `http://127.0.0.1:${port}/web-index.html`,
+        statusCode: 200,
+        error: null,
+        checkedAtMs: 1_700_000_000_000
+      }),
+      localOrcaIconCandidates: [localOrcaPng]
+    });
+
+    try {
+      await controller.start();
+      const snapOn = await fake.request<PluginStatusSnapshot>("status");
+      assert.equal(snapOn.iconSource, "local_orca");
+      assert.equal(snapOn.localOrcaIconPath, localOrcaPng);
+
+      const svgWhileLocal = await new Promise<number>((resolve, reject) => {
+        http
+          .request(
+            { hostname: "127.0.0.1", port: 16899, path: "/pwa-icons/icon.svg", headers: { connection: "close" } },
+            (res) => {
+              res.resume();
+              resolve(res.statusCode ?? 0);
+            }
+          )
+          .on("error", reject)
+          .end();
+      });
+      assert.equal(svgWhileLocal, 404);
+
+      fake.setSetting("useLocalOrcaIcon", false);
+      await new Promise((r) => setTimeout(r, 40));
+
+      const snapOff = await fake.request<PluginStatusSnapshot>("status");
+      assert.equal(snapOff.iconSource, "bundled");
+      assert.equal(snapOff.localOrcaIconPath, null);
+
+      const svgWhileBundled = await new Promise<number>((resolve, reject) => {
+        http
+          .request(
+            { hostname: "127.0.0.1", port: 16899, path: "/pwa-icons/icon.svg", headers: { connection: "close" } },
+            (res) => {
+              res.resume();
+              resolve(res.statusCode ?? 0);
+            }
+          )
+          .on("error", reject)
+          .end();
+      });
+      assert.equal(svgWhileBundled, 200);
+    } finally {
+      await controller.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

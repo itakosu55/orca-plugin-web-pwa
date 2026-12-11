@@ -2,7 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { normalizeLanguageSetting, type LanguageSetting } from "./i18n.ts";
-import type { AppNameSource } from "./protocol.ts";
+import { decodePngRgba, readPngDimensions } from "./png.ts";
+import type { AppNameSource, IconSource } from "./protocol.ts";
 
 export interface PluginSettingsInput {
   appName?: unknown;
@@ -13,6 +14,7 @@ export interface PluginSettingsInput {
   proxyPort?: unknown;
   upstreamPort?: unknown;
   autoManageTailscaleServe?: unknown;
+  useLocalOrcaIcon?: unknown;
   customIconPath?: unknown;
   language?: unknown;
   orcaCliCommand?: unknown;
@@ -28,7 +30,11 @@ export interface ResolvedPluginConfig {
   proxyPort: number;
   upstreamPort: number;
   autoManageTailscaleServe: boolean;
+  useLocalOrcaIcon: boolean;
   customIconPath: string | null;
+  localOrcaIconPath: string | null;
+  iconSource: IconSource;
+  activeIconPath: string | null;
   language: LanguageSetting;
   orcaCliCommand: string;
   tailscaleCommand: string;
@@ -38,11 +44,13 @@ export interface ResolvedPluginConfig {
 export interface ResolveConfigOptions {
   homeDir?: string;
   osHostname?: string;
+  platform?: string;
+  env?: Record<string, string | undefined>;
+  localOrcaIconCandidates?: readonly string[];
 }
 
 const DEFAULT_THEME_COLOR = "#0B1120";
 const DEFAULT_BACKGROUND_COLOR = "#0B1120";
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const MAX_CUSTOM_ICON_BYTES = 10 * 1024 * 1024;
 const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 
@@ -135,33 +143,127 @@ function normalizeHexColor(
 }
 
 function isValidPngFile(filePath: string): { valid: boolean; reason?: string } {
-  let fd: number | null = null;
   try {
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) {
       return { valid: false, reason: "path is not a regular file" };
     }
-    if (stat.size < 8 || stat.size > MAX_CUSTOM_ICON_BYTES) {
-      return { valid: false, reason: `file size must be between 8 bytes and 10 MiB` };
+    if (stat.size < 33 || stat.size > MAX_CUSTOM_ICON_BYTES) {
+      return { valid: false, reason: "file size must be between 33 bytes and 10 MiB" };
     }
-    fd = fs.openSync(filePath, "r");
-    const header = Buffer.alloc(8);
-    const bytesRead = fs.readSync(fd, header, 0, 8, 0);
-    if (bytesRead < 8 || !header.equals(PNG_SIGNATURE)) {
+    const buf = fs.readFileSync(filePath);
+    if (readPngDimensions(buf) === null) {
       return { valid: false, reason: "file does not have a valid PNG header" };
     }
+    decodePngRgba(buf);
     return { valid: true };
   } catch (err) {
     return { valid: false, reason: err instanceof Error ? err.message : String(err) };
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Ignore close errors.
+  }
+}
+
+function uniqueNonEmptyPaths(
+  paths: readonly string[],
+  pathImpl: typeof path.posix | typeof path.win32 = path
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of paths) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const normalized = pathImpl.resolve(trimmed);
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
+    }
+  }
+  return out;
+}
+
+export function getLocalOrcaIconCandidates(options: {
+  platform?: string;
+  env?: Record<string, string | undefined>;
+  homeDir?: string;
+} = {}): string[] {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const pathImpl = platform === "win32" ? path.win32 : path.posix;
+  const homeDir = options.homeDir ?? os.homedir();
+  const candidates: string[] = [];
+
+  if (platform === "linux") {
+    const rawHome = env.XDG_DATA_HOME?.trim() ?? "";
+    const xdgDataHome =
+      rawHome.length > 0 && pathImpl.isAbsolute(rawHome)
+        ? rawHome
+        : pathImpl.join(homeDir, ".local", "share");
+    const rawDataDirs = env.XDG_DATA_DIRS?.trim() || "/usr/local/share:/usr/share";
+    const xdgDirs = rawDataDirs
+      .split(pathImpl.delimiter)
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0 && pathImpl.isAbsolute(entry));
+    const dataDirs = [xdgDataHome, ...xdgDirs, "/usr/share", "/usr/local/share"];
+
+    const sizeDirs = ["512x512", "256x256", "128x128"];
+    for (const sizeDir of sizeDirs) {
+      for (const baseDir of dataDirs) {
+        candidates.push(pathImpl.join(baseDir, "icons", "hicolor", sizeDir, "apps", "orca-ide.png"));
+      }
+    }
+    for (const baseDir of dataDirs) {
+      candidates.push(pathImpl.join(baseDir, "pixmaps", "orca-ide.png"));
+    }
+  } else if (platform === "darwin") {
+    candidates.push(
+      "/Applications/Orca.app/Contents/Resources/orca-ide.png",
+      "/Applications/Orca.app/Contents/Resources/icon.png",
+      pathImpl.join(homeDir, "Applications", "Orca.app", "Contents", "Resources", "orca-ide.png"),
+      pathImpl.join(homeDir, "Applications", "Orca.app", "Contents", "Resources", "icon.png"),
+      "/Applications/Orca IDE.app/Contents/Resources/orca-ide.png",
+      "/Applications/Orca IDE.app/Contents/Resources/icon.png"
+    );
+  } else if (platform === "win32") {
+    const bases = [env.LOCALAPPDATA, env.ProgramFiles, env["ProgramFiles(x86)"]].filter(
+      (v): v is string => typeof v === "string" && v.trim().length > 0
+    );
+    const subDirs = [
+      ["Programs", "Orca"],
+      ["Orca"],
+      ["Programs", "Orca IDE"],
+      ["Orca IDE"]
+    ];
+    const relFiles = [
+      ["resources", "orca-ide.png"],
+      ["resources", "icon.png"],
+      ["resources", "app.png"],
+      ["orca-ide.png"],
+      ["icon.png"]
+    ];
+    for (const base of bases) {
+      for (const sub of subDirs) {
+        for (const rel of relFiles) {
+          candidates.push(pathImpl.join(base, ...sub, ...rel));
+        }
       }
     }
   }
+
+  return uniqueNonEmptyPaths(candidates, pathImpl);
+}
+
+export function detectLocalOrcaIcon(options: {
+  platform?: string;
+  env?: Record<string, string | undefined>;
+  homeDir?: string;
+  candidatePaths?: readonly string[];
+} = {}): string | null {
+  const candidates = options.candidatePaths ?? getLocalOrcaIconCandidates(options);
+  for (const candidate of candidates) {
+    if (isValidPngFile(candidate).valid) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 function validateCustomIconPath(
@@ -223,7 +325,22 @@ export function resolveConfigFromSettings(
   const safeProxyPort = proxyPort === upstreamPort ? (upstreamPort === 6769 ? 6770 : 6769) : proxyPort;
 
   const autoManageTailscaleServe = asBoolean(rawSettings.autoManageTailscaleServe, false);
+  const useLocalOrcaIcon = asBoolean(rawSettings.useLocalOrcaIcon, true);
   const customIconPath = validateCustomIconPath(rawSettings.customIconPath, homeDir, errors);
+  const localOrcaIconPath = useLocalOrcaIcon
+    ? detectLocalOrcaIcon({
+        platform: options.platform,
+        env: options.env,
+        homeDir,
+        candidatePaths: options.localOrcaIconCandidates
+      })
+    : null;
+  const iconSource: IconSource = customIconPath
+    ? "custom"
+    : localOrcaIconPath
+      ? "local_orca"
+      : "bundled";
+  const activeIconPath = customIconPath ?? localOrcaIconPath;
   const language = normalizeLanguageSetting(rawSettings.language);
 
   const rawOrcaCli = asTrimmedString(rawSettings.orcaCliCommand);
@@ -243,7 +360,11 @@ export function resolveConfigFromSettings(
     proxyPort: safeProxyPort,
     upstreamPort,
     autoManageTailscaleServe,
+    useLocalOrcaIcon,
     customIconPath,
+    localOrcaIconPath,
+    iconSource,
+    activeIconPath,
     language,
     orcaCliCommand,
     tailscaleCommand,

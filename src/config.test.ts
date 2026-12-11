@@ -4,13 +4,19 @@ import os from "node:os";
 import path from "node:path";
 import {
   buildPublicUrls,
+  detectLocalOrcaIcon,
+  getLocalOrcaIconCandidates,
   resolveAppIdentity,
   resolveConfigFromSettings
 } from "./config.ts";
+import { encodePngRgba } from "./png.ts";
 
 describe("config.ts", () => {
   test("resolves defaults cleanly", () => {
-    const cfg = resolveConfigFromSettings({}, { homeDir: "/tmp/test-home" });
+    const cfg = resolveConfigFromSettings({}, {
+      homeDir: "/tmp/test-home",
+      localOrcaIconCandidates: []
+    });
     assert.equal(cfg.configuredAppName, "");
     assert.equal(cfg.configuredShortName, "");
     assert.equal(cfg.themeColor, "#0B1120");
@@ -19,7 +25,11 @@ describe("config.ts", () => {
     assert.equal(cfg.proxyPort, 6769);
     assert.equal(cfg.upstreamPort, 6768);
     assert.equal(cfg.autoManageTailscaleServe, false);
+    assert.equal(cfg.useLocalOrcaIcon, true);
     assert.equal(cfg.customIconPath, null);
+    assert.equal(cfg.localOrcaIconPath, null);
+    assert.equal(cfg.iconSource, "bundled");
+    assert.equal(cfg.activeIconPath, null);
     assert.equal(cfg.language, "auto");
     assert.equal(cfg.configError, null);
   });
@@ -96,10 +106,92 @@ describe("config.ts", () => {
 
     const missingCfg = resolveConfigFromSettings({
       customIconPath: path.join(tmpDir, "missing.png")
-    });
+    }, { localOrcaIconCandidates: [] });
     assert.equal(missingCfg.customIconPath, null);
+    assert.equal(missingCfg.iconSource, "bundled");
     assert.ok(missingCfg.configError?.includes("customIconPath"));
     assert.equal(fs.existsSync(tmpDir), false);
+  });
+
+  test("resolves icon priority: customIconPath > useLocalOrcaIcon > bundled fallback", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `web-pwa-icon-prio-${process.pid}-`));
+    try {
+      const local128 = path.join(tmpDir, "128.png");
+      const local512 = path.join(tmpDir, "512.png");
+      const invalidPng = path.join(tmpDir, "bad.png");
+      const customPng = path.join(tmpDir, "custom.png");
+
+      const samplePng = encodePngRgba(4, 4, new Uint8Array(4 * 4 * 4).fill(255));
+      fs.writeFileSync(local128, samplePng);
+      fs.writeFileSync(local512, samplePng);
+      fs.writeFileSync(customPng, samplePng);
+      fs.writeFileSync(invalidPng, "not-a-png");
+
+      const detected = detectLocalOrcaIcon({
+        candidatePaths: [invalidPng, path.join(tmpDir, "nope.png"), local512, local128]
+      });
+      assert.equal(detected, local512);
+
+      // 1. Local Orca icon auto-detected by default
+      const localCfg = resolveConfigFromSettings(
+        {},
+        { localOrcaIconCandidates: [local512] }
+      );
+      assert.equal(localCfg.useLocalOrcaIcon, true);
+      assert.equal(localCfg.localOrcaIconPath, local512);
+      assert.equal(localCfg.iconSource, "local_orca");
+      assert.equal(localCfg.activeIconPath, local512);
+
+      // 2. customIconPath takes precedence over local Orca icon
+      const customCfg = resolveConfigFromSettings(
+        { customIconPath: customPng, useLocalOrcaIcon: true },
+        { localOrcaIconCandidates: [local512] }
+      );
+      assert.equal(customCfg.iconSource, "custom");
+      assert.equal(customCfg.activeIconPath, customPng);
+
+      // 3. Disabling useLocalOrcaIcon falls back to bundled icons
+      const disabledCfg = resolveConfigFromSettings(
+        { useLocalOrcaIcon: false },
+        { localOrcaIconCandidates: [local512] }
+      );
+      assert.equal(disabledCfg.useLocalOrcaIcon, false);
+      assert.equal(disabledCfg.localOrcaIconPath, null);
+      assert.equal(disabledCfg.iconSource, "bundled");
+      assert.equal(disabledCfg.activeIconPath, null);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("generates XDG and platform candidate paths for local Orca icon detection", () => {
+    const linuxCandidates = getLocalOrcaIconCandidates({
+      platform: "linux",
+      homeDir: "/home/alice",
+      env: { XDG_DATA_HOME: "/home/alice/.data", XDG_DATA_DIRS: "/opt/share:/usr/share" }
+    });
+    assert.ok(linuxCandidates.includes("/home/alice/.data/icons/hicolor/512x512/apps/orca-ide.png"));
+    assert.ok(linuxCandidates.includes("/opt/share/icons/hicolor/512x512/apps/orca-ide.png"));
+    assert.ok(linuxCandidates.includes("/usr/share/icons/hicolor/512x512/apps/orca-ide.png"));
+    assert.ok(linuxCandidates.includes("/usr/share/pixmaps/orca-ide.png"));
+    assert.ok(
+      linuxCandidates.indexOf("/usr/share/icons/hicolor/512x512/apps/orca-ide.png") <
+        linuxCandidates.indexOf("/usr/share/icons/hicolor/256x256/apps/orca-ide.png")
+    );
+
+    const macCandidates = getLocalOrcaIconCandidates({
+      platform: "darwin",
+      homeDir: "/Users/alice",
+      env: {}
+    });
+    assert.ok(macCandidates.some((p) => p.endsWith("Orca.app/Contents/Resources/orca-ide.png")));
+
+    const winCandidates = getLocalOrcaIconCandidates({
+      platform: "win32",
+      homeDir: "C:\\Users\\alice",
+      env: { LOCALAPPDATA: "/mnt/c/Users/alice/AppData/Local" }
+    });
+    assert.ok(winCandidates.some((p) => p.includes("orca-ide.png")));
   });
 
   test("builds public URLs with port 443 omitted and non-443 ports included", () => {

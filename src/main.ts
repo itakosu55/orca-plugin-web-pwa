@@ -74,6 +74,7 @@ export interface WebPwaWorkerOptions {
   osHostname?: string;
   assetsDir?: string;
   pollIntervalMs?: number;
+  localOrcaIconCandidates?: readonly string[];
 }
 
 export class WebPwaWorkerController {
@@ -85,6 +86,7 @@ export class WebPwaWorkerController {
   private readonly osHostname: string;
   private readonly assetsDir?: string;
   private readonly pollIntervalMs: number;
+  private readonly localOrcaIconCandidates?: readonly string[];
 
   private proxy: PwaReverseProxy | null = null;
   private lastSettings: PluginSettingsInput = {};
@@ -109,8 +111,12 @@ export class WebPwaWorkerController {
     this.osHostname = options.osHostname ?? os.hostname();
     this.assetsDir = options.assetsDir;
     this.pollIntervalMs = options.pollIntervalMs ?? 30_000;
+    this.localOrcaIconCandidates = options.localOrcaIconCandidates;
 
-    this.resolved = resolveConfigFromSettings({}, { osHostname: this.osHostname });
+    this.resolved = resolveConfigFromSettings({}, {
+      osHostname: this.osHostname,
+      localOrcaIconCandidates: this.localOrcaIconCandidates
+    });
     this.tailscaleStatus = {
       available: false,
       cliPath: this.resolved.tailscaleCommand,
@@ -141,7 +147,10 @@ export class WebPwaWorkerController {
     const rawSettings = await this.readSettingsSafe();
     if (rawSettings !== null) {
       this.lastSettings = rawSettings;
-      this.resolved = resolveConfigFromSettings(rawSettings, { osHostname: this.osHostname });
+      this.resolved = resolveConfigFromSettings(rawSettings, {
+        osHostname: this.osHostname,
+        localOrcaIconCandidates: this.localOrcaIconCandidates
+      });
     }
 
     await this.refreshProbes();
@@ -323,7 +332,9 @@ export class WebPwaWorkerController {
       shortName: identity.shortName,
       themeColor: this.resolved.themeColor,
       backgroundColor: this.resolved.backgroundColor,
-      customIconPath: this.resolved.customIconPath
+      customIconPath: this.resolved.customIconPath,
+      localOrcaIconPath: this.resolved.localOrcaIconPath,
+      iconSource: this.resolved.iconSource
     };
 
     try {
@@ -488,7 +499,10 @@ export class WebPwaWorkerController {
       }
       if (rawSettings !== null) {
         this.lastSettings = rawSettings;
-        this.resolved = resolveConfigFromSettings(rawSettings, { osHostname: this.osHostname });
+        this.resolved = resolveConfigFromSettings(rawSettings, {
+          osHostname: this.osHostname,
+          localOrcaIconCandidates: this.localOrcaIconCandidates
+        });
       }
 
       const portsChanged =
@@ -687,7 +701,11 @@ export class WebPwaWorkerController {
       proxyPort: this.resolved.proxyPort,
       upstreamPort: this.resolved.upstreamPort,
       autoManageTailscaleServe: this.resolved.autoManageTailscaleServe,
+      useLocalOrcaIcon: this.resolved.useLocalOrcaIcon,
       customIconPath: this.resolved.customIconPath,
+      localOrcaIconPath: this.resolved.localOrcaIconPath,
+      iconSource: this.resolved.iconSource,
+      activeIconPath: this.resolved.activeIconPath,
       publicOrigin: urls.publicOrigin,
       publicUrl: urls.publicUrl,
       publicWebUrl: urls.publicWebUrl,

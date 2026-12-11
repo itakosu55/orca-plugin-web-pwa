@@ -125,6 +125,13 @@
         "default": false
       },
       {
+        "key": "useLocalOrcaIcon",
+        "title": "Use Local Orca Official Icon",
+        "description": "Automatically detect and serve the local Orca Desktop official PNG icon when customIconPath is not set.",
+        "type": "boolean",
+        "default": true
+      },
+      {
         "key": "customIconPath",
         "title": "Custom PNG Icon Path",
         "description": "Optional path to a local PNG file to override the built-in PWA PNG icons.",

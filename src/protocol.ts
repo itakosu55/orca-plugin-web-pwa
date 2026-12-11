@@ -2,6 +2,8 @@ import type { LanguageSetting, SupportedLocale } from "./i18n.ts";
 
 export type AppNameSource = "custom" | "tailscale" | "hostname";
 
+export type IconSource = "custom" | "local_orca" | "bundled";
+
 export type ServePortState =
   | "serving_this_proxy"
   | "not_configured"
@@ -66,7 +68,11 @@ export interface PluginStatusSnapshot {
   proxyPort: number;
   upstreamPort: number;
   autoManageTailscaleServe: boolean;
+  useLocalOrcaIcon: boolean;
   customIconPath: string | null;
+  localOrcaIconPath: string | null;
+  iconSource: IconSource;
+  activeIconPath: string | null;
   publicOrigin: string | null;
   publicUrl: string | null;
   publicWebUrl: string | null;

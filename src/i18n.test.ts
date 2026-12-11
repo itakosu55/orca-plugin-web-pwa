@@ -1,6 +1,7 @@
 import { assert, describe, test } from "orca/testing";
 import {
   formatAppNameSource,
+  formatIconSource,
   getMessages,
   normalizeLanguageSetting,
   normalizeLocaleTag,
@@ -36,5 +37,8 @@ describe("i18n.ts", () => {
     assert.notEqual(en.badgeServing, ja.badgeServing);
     assert.equal(formatAppNameSource("en", "tailscale"), en.sourceTailscale);
     assert.equal(formatAppNameSource("ja", "custom"), ja.sourceCustom);
+    assert.equal(formatIconSource("en", "local_orca"), en.iconSourceLocalOrca);
+    assert.equal(formatIconSource("ja", "local_orca"), ja.iconSourceLocalOrca);
+    assert.equal(formatIconSource("en", "bundled"), en.iconSourceBundled);
   });
 });

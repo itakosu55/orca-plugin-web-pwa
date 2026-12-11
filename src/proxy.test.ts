@@ -1,8 +1,11 @@
 import { assert, describe, test } from "orca/testing";
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
+import { decodePngRgba, encodePngRgba, readPngDimensions } from "./png.ts";
 import {
   buildManifestJson,
   buildServiceWorkerJs,
@@ -102,7 +105,9 @@ describe("proxy.ts", () => {
 
     const out = rewriteHtmlForPwa(inputHtml, {
       appName: 'Host <"Orca"> & $1',
-      themeColor: "#0B1120"
+      themeColor: "#0B1120",
+      iconSource: "bundled",
+      iconVersion: "abc123"
     });
 
     assert.equal(escapeHtml(`a<b>&"c"'d'`), "a&lt;b&gt;&amp;&quot;c&quot;&#39;d&#39;");
@@ -112,10 +117,48 @@ describe("proxy.ts", () => {
     );
     assert.ok(out.includes('<meta name="apple-mobile-web-app-capable" content="yes" />'));
     assert.ok(out.includes('<meta name="theme-color" content="#0B1120" />'));
-    assert.ok(out.includes('<link rel="manifest" href="./manifest.webmanifest" />'));
-    assert.ok(out.includes('<link rel="apple-touch-icon" sizes="180x180" href="./pwa-icons/apple-touch-icon.png" />'));
+    assert.ok(out.includes('<link rel="manifest" href="./manifest.webmanifest?v=abc123" />'));
+    assert.ok(out.includes('<link rel="icon" type="image/svg+xml" href="./pwa-icons/icon.svg?v=abc123" />'));
+    assert.ok(
+      out.includes(
+        '<link rel="apple-touch-icon" sizes="180x180" href="./pwa-icons/apple-touch-icon.png?v=abc123" />'
+      )
+    );
     assert.ok(out.includes("navigator.serviceWorker.register('./sw.js', { scope: './' })"));
     assert.equal(out.includes("<title>Orca Web</title>"), false);
+
+    // Local Orca / custom icon mode must NOT mix in the globe icon.svg and must preserve data-rel & script strings
+    const htmlWithUpstreamLinks = [
+      "<!doctype html>",
+      "<html>",
+      "  <head>",
+      "    <title>Orca Web</title>",
+      '    <link rel="stylesheet" data-rel="icon" href="/app.css" />',
+      '    <link rel = "manifest" href="/upstream.webmanifest" />',
+      '    <link rel="icon" title="A > B" href="/upstream.ico" />',
+      '    <script>const tmpl = \'<link rel="icon" href="/preview.ico">\';</script>',
+      "  </head>",
+      "  <body></body>",
+      "</html>"
+    ].join("\n");
+    const localOut = rewriteHtmlForPwa(htmlWithUpstreamLinks, {
+      appName: "Orca",
+      themeColor: "#0B1120",
+      iconSource: "local_orca",
+      iconVersion: "orca999"
+    });
+    assert.equal(localOut.includes("icon.svg"), false);
+    assert.equal(localOut.includes("/upstream.webmanifest"), false);
+    assert.equal(localOut.includes("/upstream.ico"), false);
+    assert.equal(localOut.includes('B" href='), false);
+    assert.ok(localOut.includes('const tmpl = \'<link rel="icon" href="/preview.ico">\';'));
+    assert.ok(localOut.includes('<link rel="stylesheet" data-rel="icon" href="/app.css" />'));
+    assert.ok(
+      localOut.includes('<link rel="icon" type="image/png" sizes="192x192" href="./pwa-icons/icon-192.png?v=orca999" />')
+    );
+    assert.ok(
+      localOut.includes('<link rel="icon" type="image/png" sizes="512x512" href="./pwa-icons/icon-512.png?v=orca999" />')
+    );
   });
 
   test("builds manifest.webmanifest and pass-through sw.js", () => {
@@ -399,6 +442,232 @@ describe("proxy.ts", () => {
         upstream.close(() => resolve());
         upstream.closeAllConnections?.();
       });
+    }
+  });
+
+  test("bundled fallback PNG assets have exact dimensions and centered artwork across all 4 quadrants", () => {
+    const expectations: Array<{ file: string; size: number; opaqueCorners: boolean }> = [
+      { file: "icon.png", size: 256, opaqueCorners: false },
+      { file: "pwa-icon-192.png", size: 192, opaqueCorners: false },
+      { file: "pwa-icon-512.png", size: 512, opaqueCorners: false },
+      { file: "pwa-icon-maskable-512.png", size: 512, opaqueCorners: true },
+      { file: "apple-touch-icon.png", size: 180, opaqueCorners: true }
+    ];
+
+    for (const item of expectations) {
+      const buf = fs.readFileSync(path.resolve("assets", item.file));
+      const decoded = decodePngRgba(buf);
+      assert.equal(decoded.width, item.size, `${item.file} width`);
+      assert.equal(decoded.height, item.size, `${item.file} height`);
+
+      const { width, height, rgba } = decoded;
+      const corners = [
+        0,
+        (width - 1) * 4,
+        (height - 1) * width * 4,
+        ((height - 1) * width + (width - 1)) * 4
+      ];
+      if (item.opaqueCorners) {
+        for (const c of corners) {
+          assert.equal(rgba[c + 3], 255, `${item.file} corner must be opaque`);
+        }
+      }
+
+      // Both dark navy background AND bright cyan/white globe foreground pixels must span all 4 quadrants
+      const bgCounts = [0, 0, 0, 0];
+      const quadCounts = [0, 0, 0, 0];
+      const midX = width / 2;
+      const midY = height / 2;
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          const i = (y * width + x) * 4;
+          const r = rgba[i];
+          const g = rgba[i + 1];
+          const b = rgba[i + 2];
+          const isDarkNavyBg = r < 50 && g < 60 && b < 85 && rgba[i + 3] > 200;
+          const isCyanStroke = b > 120 && b - r > 40;
+          const isWhiteArrow = r > 210 && g > 210 && b > 210;
+          const q = (y < midY ? 0 : 2) + (x < midX ? 0 : 1);
+          if (rgba[i + 3] > 200 && (isCyanStroke || isWhiteArrow)) {
+            quadCounts[q] += 1;
+          } else if (isDarkNavyBg) {
+            bgCounts[q] += 1;
+          }
+        }
+      }
+      for (let q = 0; q < 4; q += 1) {
+        assert.ok(bgCounts[q] > 100, `${item.file} quadrant ${q} has dark background (${bgCounts[q]})`);
+        assert.ok(quadCounts[q] > 20, `${item.file} quadrant ${q} has bright foreground (${quadCounts[q]})`);
+      }
+    }
+  });
+
+  test("serves resized exact-dimension PNGs, opaque centered maskable icon, and cache-busted URLs for local Orca icon", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `web-pwa-local-icon-${process.pid}-`));
+    let upstream: http.Server | null = null;
+    let proxy: PwaReverseProxy | null = null;
+
+    try {
+      const srcSize = 512;
+      const srcRgba = new Uint8Array(srcSize * srcSize * 4);
+      // Synthetic squircle icon with transparent outer margin, dark interior (#303030->#080808), and centered white mark
+      for (let y = 0; y < srcSize; y += 1) {
+        for (let x = 0; x < srcSize; x += 1) {
+          const idx = (y * srcSize + x) * 4;
+          const inSquircle = x >= 48 && x < 464 && y >= 48 && y < 464;
+          if (!inSquircle) {
+            srcRgba[idx + 3] = 0;
+            continue;
+          }
+          const inMark = x >= 156 && x < 356 && y >= 156 && y < 356;
+          if (inMark) {
+            srcRgba[idx] = 245;
+            srcRgba[idx + 1] = 245;
+            srcRgba[idx + 2] = 245;
+            srcRgba[idx + 3] = 255;
+          } else {
+            const v = Math.round(48 * (1 - y / srcSize) + 8 * (y / srcSize));
+            srcRgba[idx] = v;
+            srcRgba[idx + 1] = v;
+            srcRgba[idx + 2] = v;
+            srcRgba[idx + 3] = 255;
+          }
+        }
+      }
+      const localOrcaPngPath = path.join(tmpDir, "orca-ide.png");
+      fs.writeFileSync(localOrcaPngPath, encodePngRgba(srcSize, srcSize, srcRgba));
+
+      // Edge-to-edge full-square custom icon (foreground reaches corners) to verify circular safe-zone scaling
+      const edgeRgba = new Uint8Array(128 * 128 * 4);
+      for (let y = 0; y < 128; y += 1) {
+        for (let x = 0; x < 128; x += 1) {
+          const idx = (y * 128 + x) * 4;
+          const isCornerBg = (x < 4 || x >= 124) && (y < 4 || y >= 124);
+          edgeRgba[idx] = isCornerBg ? 16 : 240;
+          edgeRgba[idx + 1] = isCornerBg ? 24 : 240;
+          edgeRgba[idx + 2] = isCornerBg ? 40 : 240;
+          edgeRgba[idx + 3] = 255;
+        }
+      }
+      const edgeCustomPath = path.join(tmpDir, "edge-custom.png");
+      fs.writeFileSync(edgeCustomPath, encodePngRgba(128, 128, edgeRgba));
+
+      upstream = http.createServer((_req, res) => {
+        const html = "<!doctype html><html><head><title>Orca Web</title></head><body>ok</body></html>";
+        res.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Length": String(Buffer.byteLength(html, "utf8"))
+        });
+        res.end(html);
+      });
+      await new Promise<void>((resolve) => upstream!.listen(0, "127.0.0.1", resolve));
+      const upstreamPort = (upstream.address() as net.AddressInfo).port;
+
+      proxy = new PwaReverseProxy({
+        proxyPort: 0,
+        upstreamPort,
+        appName: "orca-box",
+        shortName: "orca-box",
+        themeColor: "#0B1120",
+        backgroundColor: "#0B1120",
+        customIconPath: null,
+        localOrcaIconPath: localOrcaPngPath,
+        iconSource: "local_orca"
+      });
+
+      await proxy.start();
+      const port = proxy.getBoundPort()!;
+
+      const htmlRes = await httpGet(port, "/web-index.html");
+      const htmlText = htmlRes.body.toString("utf8");
+      assert.equal(htmlRes.status, 200);
+      assert.equal(htmlText.includes("icon.svg"), false);
+      assert.match(htmlText, /href="\.\/manifest\.webmanifest\?v=[a-f0-9]+"/);
+      assert.match(htmlText, /href="\.\/pwa-icons\/icon-192\.png\?v=[a-f0-9]+"/);
+      assert.match(htmlText, /href="\.\/pwa-icons\/icon-512\.png\?v=[a-f0-9]+"/);
+
+      const svgRes = await httpGet(port, "/pwa-icons/icon.svg");
+      assert.equal(svgRes.status, 404);
+
+      const manifestRes = await httpGet(port, "/manifest.webmanifest");
+      const manifest = JSON.parse(manifestRes.body.toString("utf8")) as {
+        icons: Array<{ src: string; sizes: string; purpose: string }>;
+      };
+      assert.equal(manifest.icons.length, 3);
+      for (const entry of manifest.icons) {
+        assert.match(entry.src, /\?v=[a-f0-9]+$/);
+        const iconRes = await httpGet(port, entry.src);
+        assert.equal(iconRes.status, 200);
+        const dims = readPngDimensions(iconRes.body);
+        assert.ok(dims);
+        assert.equal(`${dims.width}x${dims.height}`, entry.sizes);
+      }
+
+      const maskRes = await httpGet(port, "/pwa-icons/icon-maskable-512.png");
+      const maskDecoded = decodePngRgba(maskRes.body);
+      assert.equal(maskDecoded.width, 512);
+      assert.equal(maskDecoded.height, 512);
+      for (const idx of [0, 511 * 4, 511 * 512 * 4, (511 * 512 + 511) * 4]) {
+        assert.equal(maskDecoded.rgba[idx + 3], 255);
+      }
+      // White mark must lie strictly inside the 80% safe-zone circle (radius <= 204.8 px)
+      const qCounts = [0, 0, 0, 0];
+      for (let y = 0; y < 512; y += 1) {
+        for (let x = 0; x < 512; x += 1) {
+          const i = (y * 512 + x) * 4;
+          if (maskDecoded.rgba[i] > 200) {
+            const dist = Math.hypot(x - 255.5, y - 255.5);
+            assert.ok(dist <= 204.8, `Mark inside safe-zone circle (dist=${dist.toFixed(1)})`);
+            qCounts[(y < 256 ? 0 : 2) + (x < 256 ? 0 : 1)] += 1;
+          }
+        }
+      }
+      assert.ok(qCounts.every((c) => c > 500), `All quadrants populated: ${qCounts.join(",")}`);
+
+      const touchRes = await httpGet(port, "/pwa-icons/apple-touch-icon.png");
+      assert.deepEqual(readPngDimensions(touchRes.body), { width: 180, height: 180 });
+
+      // Switching to edge-to-edge custom icon still keeps foreground inside safe circle AND preserves prior versioned URL bytes
+      const oldIcon192Url = manifest.icons[0].src;
+      const oldBytesBeforeSwitch = (await httpGet(port, oldIcon192Url)).body;
+
+      await proxy.updateConfig({
+        ...proxy.getConfig(),
+        customIconPath: edgeCustomPath,
+        iconSource: "custom"
+      });
+      const oldFetch = await httpGet(port, oldIcon192Url);
+      assert.equal(oldFetch.status, 200);
+      assert.equal(oldFetch.body.equals(oldBytesBeforeSwitch), true);
+
+      const newManifest = JSON.parse(
+        (await httpGet(port, "/manifest.webmanifest")).body.toString("utf8")
+      ) as { icons: Array<{ src: string }> };
+      const newBytes = (await httpGet(port, newManifest.icons[0].src)).body;
+      assert.equal(newBytes.equals(oldBytesBeforeSwitch), false);
+
+      const customMaskRes = await httpGet(port, "/pwa-icons/icon-maskable-512.png");
+      const customMask = decodePngRgba(customMaskRes.body);
+      let customFgCount = 0;
+      for (let y = 0; y < 512; y += 1) {
+        for (let x = 0; x < 512; x += 1) {
+          const i = (y * 512 + x) * 4;
+          if (customMask.rgba[i] > 180) {
+            customFgCount += 1;
+            const dist = Math.hypot(x - 255.5, y - 255.5);
+            assert.ok(dist <= 204.8, `Edge custom mark stays in circle (dist=${dist.toFixed(1)})`);
+          }
+        }
+      }
+      assert.ok(customFgCount > 1000, `Expected foreground pixels in custom maskable icon, got ${customFgCount}`);
+    } finally {
+      if (proxy) {
+        await proxy.stop();
+      }
+      if (upstream) {
+        await new Promise<void>((resolve) => upstream!.close(() => resolve()));
+      }
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

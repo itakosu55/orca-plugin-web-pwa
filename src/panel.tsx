@@ -26,6 +26,7 @@ import {
 } from "orca";
 import {
   formatAppNameSource,
+  formatIconSource,
   getMessages,
   normalizeLanguageSetting,
   resolveLocale,
@@ -302,6 +303,10 @@ export default function Panel() {
                   },
                   { label: m.labelShortName, value: status.shortName },
                   {
+                    label: m.labelPwaIcon,
+                    value: formatIconSource(locale, status.iconSource)
+                  },
+                  {
                     label: m.labelPublicUrl,
                     value: status.publicWebUrl ?? m.labelNotReady,
                     code: Boolean(status.publicWebUrl),
@@ -498,12 +503,16 @@ export default function Panel() {
                     label: m.labelAutoManageServe,
                     value: status.autoManageTailscaleServe ? m.valueEnabled : m.valueDisabled
                   },
+                  {
+                    label: m.labelUseLocalOrcaIcon,
+                    value: status.useLocalOrcaIcon ? m.valueEnabled : m.valueDisabled
+                  },
                   { label: m.labelThemeColor, value: status.themeColor, code: true },
                   { label: m.labelBackgroundColor, value: status.backgroundColor, code: true },
                   {
                     label: m.labelCustomIcon,
-                    value: status.customIconPath ?? m.valueBuiltinIcons,
-                    code: Boolean(status.customIconPath)
+                    value: status.activeIconPath ?? m.valueBuiltinIcons,
+                    code: Boolean(status.activeIconPath)
                   },
                   { label: m.labelOrcaCli, value: status.orcaCliCommand, code: true },
                   { label: m.labelTailscaleCli, value: status.tailscaleCommand, code: true }
