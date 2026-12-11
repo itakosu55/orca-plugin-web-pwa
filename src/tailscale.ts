@@ -1,8 +1,176 @@
 import { execFile } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
 import { promisify } from "node:util";
+import { getEnvValue, isRegularFileSync } from "./config.ts";
 import type { ServedPortSummary, ServePortState, TailscaleServeStatus } from "./protocol.ts";
 
 const execFileAsync = promisify(execFile);
+
+const STRIPPED_CHILD_ENV_KEYS = new Set([
+  "ELECTRON_RUN_AS_NODE",
+  "NODE_OPTIONS",
+  "NODE_REPL_EXTERNAL_MODULE",
+  "BUN_BE_BUN"
+]);
+
+const UNSAFE_WIN_CMD_CHARS_RE = /[\r\n\0"%!]/;
+
+export function buildSanitizedChildEnv(
+  baseEnv: Record<string, string | undefined> = process.env
+): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value === undefined) {
+      continue;
+    }
+    if (STRIPPED_CHILD_ENV_KEYS.has(key.toUpperCase())) {
+      continue;
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+export function isWindowsBatchCommand(command: string): boolean {
+  return /\.(?:cmd|bat)$/i.test(command.trim());
+}
+
+export function resolveCommandOnWindowsPath(
+  command: string,
+  env: Record<string, string | undefined>,
+  isExecutableFile: (filePath: string) => boolean = isRegularFileSync,
+  callerCwd?: string
+): string {
+  const trimmed = command.trim();
+  if (!trimmed) {
+    return trimmed;
+  }
+  if (trimmed.includes("/") || trimmed.includes("\\") || trimmed.includes(":")) {
+    if (callerCwd && !path.win32.isAbsolute(trimmed)) {
+      return path.win32.resolve(callerCwd, trimmed);
+    }
+    return trimmed;
+  }
+
+  const rawPath = getEnvValue(env, "PATH", "win32") ?? "";
+  if (!rawPath.trim()) {
+    return trimmed;
+  }
+
+  const rawPathExt = getEnvValue(env, "PATHEXT", "win32") ?? ".COM;.EXE;.BAT;.CMD";
+  const pathExts = rawPathExt
+    .split(";")
+    .map((ext) => ext.trim())
+    .filter((ext) => ext.length > 0)
+    .map((ext) => (ext.startsWith(".") ? ext : `.${ext}`));
+
+  const lowerCmd = trimmed.toLowerCase();
+  const hasKnownExt =
+    pathExts.some((ext) => lowerCmd.endsWith(ext.toLowerCase())) ||
+    /\.(?:exe|cmd|bat|com)$/i.test(lowerCmd);
+
+  const dirs = rawPath
+    .split(";")
+    .map((d) => d.trim().replace(/^"(.*)"$/, "$1"))
+    .filter((d) => d.length > 0 && d !== ".")
+    .map((d) => (callerCwd && !path.win32.isAbsolute(d) ? path.win32.resolve(callerCwd, d) : d));
+
+  for (const dir of dirs) {
+    const candidates: string[] = [];
+    if (hasKnownExt) {
+      candidates.push(path.win32.join(dir, trimmed));
+    } else {
+      for (const ext of pathExts) {
+        const lowerExt = ext.toLowerCase();
+        candidates.push(path.win32.join(dir, `${trimmed}${lowerExt}`));
+        if (ext !== lowerExt) {
+          candidates.push(path.win32.join(dir, `${trimmed}${ext}`));
+        }
+      }
+    }
+    for (const candidate of candidates) {
+      if (isExecutableFile(candidate)) {
+        return candidate;
+      }
+    }
+  }
+
+  return trimmed;
+}
+
+function quoteWindowsCmdToken(token: string): string {
+  if (UNSAFE_WIN_CMD_CHARS_RE.test(token)) {
+    throw new Error("Refusing to invoke Windows batch command with unsafe argument characters");
+  }
+  return `"${token.replace(/(\\+)$/, "$1$1")}"`;
+}
+
+export function formatWindowsCmdCommandLine(
+  command: string,
+  args: readonly string[]
+): string {
+  const inner = [command, ...args].map(quoteWindowsCmdToken).join(" ");
+  return `"${inner}"`;
+}
+
+export interface PreparedCliInvocation {
+  command: string;
+  args: string[];
+  env: Record<string, string | undefined>;
+  cwd?: string;
+  windowsVerbatimArguments?: boolean;
+}
+
+export function prepareCliInvocation(
+  command: string,
+  args: readonly string[],
+  options: {
+    platform?: string;
+    env?: Record<string, string | undefined>;
+    callerCwd?: string;
+    tmpDir?: string;
+    isExecutableFile?: (filePath: string) => boolean;
+  } = {}
+): PreparedCliInvocation {
+  const platform = options.platform ?? process.platform;
+  const env = buildSanitizedChildEnv(options.env ?? process.env);
+
+  if (platform !== "win32") {
+    return {
+      command,
+      args: [...args],
+      env
+    };
+  }
+
+  const callerCwd = options.callerCwd ?? process.cwd();
+  const resolvedCommand = resolveCommandOnWindowsPath(
+    command,
+    env,
+    options.isExecutableFile ?? isRegularFileSync,
+    callerCwd
+  );
+  const cwd = options.tmpDir ?? os.tmpdir();
+
+  if (isWindowsBatchCommand(resolvedCommand)) {
+    const comspec = (getEnvValue(env, "ComSpec", platform) ?? "cmd.exe").trim() || "cmd.exe";
+    return {
+      command: comspec,
+      args: ["/d", "/s", "/c", formatWindowsCmdCommandLine(resolvedCommand, args)],
+      env,
+      cwd,
+      windowsVerbatimArguments: true
+    };
+  }
+
+  return {
+    command: resolvedCommand,
+    args: [...args],
+    env,
+    cwd
+  };
+}
 
 export type CliRunner = (
   command: string,
@@ -11,10 +179,13 @@ export type CliRunner = (
 ) => Promise<{ stdout: string; stderr: string }>;
 
 export const defaultCliRunner: CliRunner = async (command, args, timeoutMs = 8000) => {
-  return execFileAsync(command, [...args], {
+  const prepared = prepareCliInvocation(command, args);
+  return execFileAsync(prepared.command, prepared.args, {
     timeout: timeoutMs,
     maxBuffer: 2 * 1024 * 1024,
-    env: process.env
+    env: prepared.env,
+    ...(prepared.cwd ? { cwd: prepared.cwd } : {}),
+    ...(prepared.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {})
   });
 };
 

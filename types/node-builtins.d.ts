@@ -48,6 +48,8 @@ declare const process: {
   readonly pid: number;
   readonly platform: string;
   readonly execPath: string;
+  readonly resourcesPath?: string;
+  readonly versions?: Record<string, string | undefined>;
   readonly argv: string[];
   readonly env: NodeJS.ProcessEnv;
   cwd(): string;
@@ -109,6 +111,8 @@ declare module "node:child_process" {
     timeout?: number;
     maxBuffer?: number;
     env?: NodeJS.ProcessEnv;
+    cwd?: string;
+    windowsVerbatimArguments?: boolean;
   }
   export interface ChildProcess {
     readonly stdin: { end(data?: string): void } | null;

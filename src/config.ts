@@ -41,11 +41,23 @@ export interface ResolvedPluginConfig {
   configError: string | null;
 }
 
+export interface ResolveOrcaCliOptions {
+  homeDir?: string;
+  platform?: string;
+  env?: Record<string, string | undefined>;
+  resourcesPath?: string;
+  execPath?: string;
+  existsSync?: (p: string) => boolean;
+}
+
 export interface ResolveConfigOptions {
   homeDir?: string;
   osHostname?: string;
   platform?: string;
   env?: Record<string, string | undefined>;
+  resourcesPath?: string;
+  execPath?: string;
+  existsSync?: (p: string) => boolean;
   localOrcaIconCandidates?: readonly string[];
 }
 
@@ -53,6 +65,66 @@ const DEFAULT_THEME_COLOR = "#0B1120";
 const DEFAULT_BACKGROUND_COLOR = "#0B1120";
 const MAX_CUSTOM_ICON_BYTES = 10 * 1024 * 1024;
 const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+
+export function getEnvValue(
+  env: Record<string, string | undefined>,
+  name: string,
+  platform: string
+): string | undefined {
+  const direct = env[name];
+  if (typeof direct === "string") {
+    return direct;
+  }
+  if (platform !== "win32") {
+    return undefined;
+  }
+  const upper = name.toUpperCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (typeof v === "string" && k.toUpperCase() === upper) {
+      return v;
+    }
+  }
+  return undefined;
+}
+
+export function isRegularFileSync(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function resolveEffectiveResourcesPath(options: {
+  platform: string;
+  resourcesPath?: string;
+  execPath?: string;
+}): string | null {
+  const pathImpl = options.platform === "win32" ? path.win32 : path.posix;
+  const samePlatform = options.platform === process.platform;
+  const explicitResources =
+    options.resourcesPath !== undefined
+      ? options.resourcesPath.trim()
+      : samePlatform && options.execPath === undefined
+        ? (process.resourcesPath ?? "").trim()
+        : "";
+  if (explicitResources.length > 0) {
+    return explicitResources;
+  }
+  const execPath =
+    options.execPath !== undefined
+      ? options.execPath.trim()
+      : samePlatform
+        ? process.execPath.trim()
+        : "";
+  if (execPath.length === 0) {
+    return null;
+  }
+  const execDir = pathImpl.dirname(execPath);
+  return options.platform === "darwin"
+    ? pathImpl.resolve(execDir, "..", "Resources")
+    : pathImpl.join(execDir, "resources");
+}
 
 export function expandHome(rawPath: string, homeDir: string = os.homedir()): string {
   if (rawPath === "~") {
@@ -64,27 +136,134 @@ export function expandHome(rawPath: string, homeDir: string = os.homedir()): str
   return rawPath;
 }
 
-export function resolveDefaultOrcaCliCommand(homeDir: string = os.homedir()): string {
-  const linuxShim = path.join(homeDir, ".config", "orca", "linux-orca-cli-shim", "orca");
-  try {
-    if (fs.existsSync(linuxShim)) {
-      return linuxShim;
+export function resolveDefaultOrcaCliCommand(
+  homeDirOrOptions: string | ResolveOrcaCliOptions = {}
+): string {
+  const options: ResolveOrcaCliOptions =
+    typeof homeDirOrOptions === "string" ? { homeDir: homeDirOrOptions } : homeDirOrOptions;
+  const platform = options.platform ?? process.platform;
+  const pathImpl = platform === "win32" ? path.win32 : path.posix;
+  const homeDir = options.homeDir ?? os.homedir();
+  const env = options.env ?? process.env;
+  const exists = options.existsSync ?? isRegularFileSync;
+
+  const envCli = (getEnvValue(env, "ORCA_CLI_COMMAND", platform) ?? "").trim();
+  if (envCli.length > 0) {
+    const looksLikePath =
+      envCli.includes("/") || envCli.includes("\\") || pathImpl.isAbsolute(envCli);
+    if (!looksLikePath || exists(envCli)) {
+      return envCli;
     }
-  } catch {
-    // Ignore stat errors and fall back to PATH lookup.
+  }
+
+  const resourcesPath = resolveEffectiveResourcesPath({
+    platform,
+    resourcesPath: options.resourcesPath,
+    execPath: options.execPath
+  });
+  const userDataPath = (getEnvValue(env, "ORCA_USER_DATA_PATH", platform) ?? "").trim();
+  const candidates: string[] = [];
+
+  if (platform === "win32") {
+    if (resourcesPath) {
+      candidates.push(
+        pathImpl.join(resourcesPath, "bin", "orca.exe"),
+        pathImpl.join(resourcesPath, "bin", "orca.cmd")
+      );
+    }
+    if (userDataPath) {
+      candidates.push(
+        pathImpl.join(userDataPath, "cli", "bin", "orca.cmd"),
+        pathImpl.join(userDataPath, "cli", "bin", "orca-dev.cmd")
+      );
+    }
+    const localAppData = (
+      getEnvValue(env, "LOCALAPPDATA", platform) ?? pathImpl.join(homeDir, "AppData", "Local")
+    ).trim();
+    const bases = [
+      localAppData,
+      getEnvValue(env, "ProgramFiles", platform),
+      getEnvValue(env, "ProgramFiles(x86)", platform)
+    ].filter((v): v is string => typeof v === "string" && v.trim().length > 0);
+    for (const base of bases) {
+      for (const sub of [
+        ["Programs", "Orca"],
+        ["Orca"],
+        ["Programs", "Orca IDE"],
+        ["Orca IDE"]
+      ]) {
+        candidates.push(pathImpl.join(base, ...sub, "resources", "bin", "orca.exe"));
+      }
+    }
+    if (localAppData) {
+      candidates.push(
+        pathImpl.join(localAppData, "Programs", "Orca", "bin", "orca.cmd"),
+        pathImpl.join(localAppData, "Programs", "Orca Dev", "bin", "orca-dev.cmd")
+      );
+    }
+  } else if (platform === "darwin") {
+    if (resourcesPath) {
+      candidates.push(pathImpl.join(resourcesPath, "bin", "orca"));
+    }
+    candidates.push(
+      "/Applications/Orca.app/Contents/Resources/bin/orca",
+      pathImpl.join(homeDir, "Applications", "Orca.app", "Contents", "Resources", "bin", "orca"),
+      "/Applications/Orca IDE.app/Contents/Resources/bin/orca",
+      "/usr/local/bin/orca"
+    );
+  } else {
+    if (userDataPath) {
+      candidates.push(pathImpl.join(userDataPath, "linux-orca-cli-shim", "orca"));
+    }
+    candidates.push(pathImpl.join(homeDir, ".config", "orca", "linux-orca-cli-shim", "orca"));
+    if (resourcesPath) {
+      candidates.push(
+        pathImpl.join(resourcesPath, "bin", "orca-ide"),
+        pathImpl.join(resourcesPath, "bin", "orca")
+      );
+    }
+    candidates.push(
+      pathImpl.join(homeDir, ".local", "bin", "orca-ide"),
+      pathImpl.join(homeDir, ".local", "bin", "orca")
+    );
+  }
+
+  for (const candidate of uniqueNonEmptyPaths(candidates, pathImpl)) {
+    if (exists(candidate)) {
+      return candidate;
+    }
   }
   return "orca";
 }
 
-export function resolveDefaultTailscaleCommand(): string {
-  const candidates = ["/usr/bin/tailscale", "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale"];
+export function resolveDefaultTailscaleCommand(options: {
+  platform?: string;
+  env?: Record<string, string | undefined>;
+  existsSync?: (p: string) => boolean;
+} = {}): string {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const exists = options.existsSync ?? isRegularFileSync;
+
+  const candidates =
+    platform === "win32"
+      ? [
+          path.win32.join(
+            (getEnvValue(env, "ProgramFiles", platform) ?? "C:\\Program Files").trim(),
+            "Tailscale",
+            "tailscale.exe"
+          ),
+          path.win32.join(
+            (getEnvValue(env, "ProgramFiles(x86)", platform) ?? "C:\\Program Files (x86)").trim(),
+            "Tailscale",
+            "tailscale.exe"
+          )
+        ]
+      : ["/usr/bin/tailscale", "/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale"];
+
   for (const candidate of candidates) {
-    try {
-      if (fs.existsSync(candidate)) {
-        return candidate;
-      }
-    } catch {
-      // Ignore stat errors.
+    if (exists(candidate)) {
+      return candidate;
     }
   }
   return "tailscale";
@@ -184,11 +363,18 @@ export function getLocalOrcaIconCandidates(options: {
   platform?: string;
   env?: Record<string, string | undefined>;
   homeDir?: string;
+  resourcesPath?: string;
+  execPath?: string;
 } = {}): string[] {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
   const pathImpl = platform === "win32" ? path.win32 : path.posix;
   const homeDir = options.homeDir ?? os.homedir();
+  const resourcesPath = resolveEffectiveResourcesPath({
+    platform,
+    resourcesPath: options.resourcesPath,
+    execPath: options.execPath
+  });
   const candidates: string[] = [];
 
   if (platform === "linux") {
@@ -213,19 +399,46 @@ export function getLocalOrcaIconCandidates(options: {
     for (const baseDir of dataDirs) {
       candidates.push(pathImpl.join(baseDir, "pixmaps", "orca-ide.png"));
     }
+    if (resourcesPath) {
+      candidates.push(
+        pathImpl.join(resourcesPath, "app.asar.unpacked", "resources", "app-icons", "orca-blue.png"),
+        pathImpl.join(resourcesPath, "app.asar.unpacked", "resources", "icon.png")
+      );
+    }
   } else if (platform === "darwin") {
+    if (resourcesPath) {
+      candidates.push(
+        pathImpl.join(resourcesPath, "orca-ide.png"),
+        pathImpl.join(resourcesPath, "icon.png"),
+        pathImpl.join(resourcesPath, "app.asar.unpacked", "resources", "app-icons", "orca-blue.png"),
+        pathImpl.join(resourcesPath, "app.asar.unpacked", "resources", "icon.png")
+      );
+    }
     candidates.push(
       "/Applications/Orca.app/Contents/Resources/orca-ide.png",
       "/Applications/Orca.app/Contents/Resources/icon.png",
+      "/Applications/Orca.app/Contents/Resources/app.asar.unpacked/resources/app-icons/orca-blue.png",
+      "/Applications/Orca.app/Contents/Resources/app.asar.unpacked/resources/icon.png",
       pathImpl.join(homeDir, "Applications", "Orca.app", "Contents", "Resources", "orca-ide.png"),
       pathImpl.join(homeDir, "Applications", "Orca.app", "Contents", "Resources", "icon.png"),
       "/Applications/Orca IDE.app/Contents/Resources/orca-ide.png",
       "/Applications/Orca IDE.app/Contents/Resources/icon.png"
     );
   } else if (platform === "win32") {
-    const bases = [env.LOCALAPPDATA, env.ProgramFiles, env["ProgramFiles(x86)"]].filter(
-      (v): v is string => typeof v === "string" && v.trim().length > 0
-    );
+    if (resourcesPath) {
+      candidates.push(
+        pathImpl.join(resourcesPath, "app.asar.unpacked", "resources", "app-icons", "orca-blue.png"),
+        pathImpl.join(resourcesPath, "app.asar.unpacked", "resources", "icon.png"),
+        pathImpl.join(resourcesPath, "orca-ide.png"),
+        pathImpl.join(resourcesPath, "icon.png"),
+        pathImpl.join(resourcesPath, "app.png")
+      );
+    }
+    const bases = [
+      getEnvValue(env, "LOCALAPPDATA", platform),
+      getEnvValue(env, "ProgramFiles", platform),
+      getEnvValue(env, "ProgramFiles(x86)", platform)
+    ].filter((v): v is string => typeof v === "string" && v.trim().length > 0);
     const subDirs = [
       ["Programs", "Orca"],
       ["Orca"],
@@ -233,6 +446,8 @@ export function getLocalOrcaIconCandidates(options: {
       ["Orca IDE"]
     ];
     const relFiles = [
+      ["resources", "app.asar.unpacked", "resources", "app-icons", "orca-blue.png"],
+      ["resources", "app.asar.unpacked", "resources", "icon.png"],
       ["resources", "orca-ide.png"],
       ["resources", "icon.png"],
       ["resources", "app.png"],
@@ -255,6 +470,8 @@ export function detectLocalOrcaIcon(options: {
   platform?: string;
   env?: Record<string, string | undefined>;
   homeDir?: string;
+  resourcesPath?: string;
+  execPath?: string;
   candidatePaths?: readonly string[];
 } = {}): string | null {
   const candidates = options.candidatePaths ?? getLocalOrcaIconCandidates(options);
@@ -332,6 +549,8 @@ export function resolveConfigFromSettings(
         platform: options.platform,
         env: options.env,
         homeDir,
+        resourcesPath: options.resourcesPath,
+        execPath: options.execPath,
         candidatePaths: options.localOrcaIconCandidates
       })
     : null;
@@ -345,11 +564,26 @@ export function resolveConfigFromSettings(
 
   const rawOrcaCli = asTrimmedString(rawSettings.orcaCliCommand);
   const orcaCliCommand =
-    rawOrcaCli.length > 0 ? expandHome(rawOrcaCli, homeDir) : resolveDefaultOrcaCliCommand(homeDir);
+    rawOrcaCli.length > 0
+      ? expandHome(rawOrcaCli, homeDir)
+      : resolveDefaultOrcaCliCommand({
+          homeDir,
+          platform: options.platform,
+          env: options.env,
+          resourcesPath: options.resourcesPath,
+          execPath: options.execPath,
+          existsSync: options.existsSync
+        });
 
   const rawTailscale = asTrimmedString(rawSettings.tailscaleCommand);
   const tailscaleCommand =
-    rawTailscale.length > 0 ? expandHome(rawTailscale, homeDir) : resolveDefaultTailscaleCommand();
+    rawTailscale.length > 0
+      ? expandHome(rawTailscale, homeDir)
+      : resolveDefaultTailscaleCommand({
+          platform: options.platform,
+          env: options.env,
+          existsSync: options.existsSync
+        });
 
   return {
     configuredAppName,

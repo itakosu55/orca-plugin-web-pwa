@@ -7,7 +7,9 @@ import {
   detectLocalOrcaIcon,
   getLocalOrcaIconCandidates,
   resolveAppIdentity,
-  resolveConfigFromSettings
+  resolveConfigFromSettings,
+  resolveDefaultOrcaCliCommand,
+  resolveDefaultTailscaleCommand
 } from "./config.ts";
 import { encodePngRgba } from "./png.ts";
 
@@ -189,9 +191,154 @@ describe("config.ts", () => {
     const winCandidates = getLocalOrcaIconCandidates({
       platform: "win32",
       homeDir: "C:\\Users\\alice",
-      env: { LOCALAPPDATA: "/mnt/c/Users/alice/AppData/Local" }
+      resourcesPath: "C:\\Users\\alice\\AppData\\Local\\Programs\\orca\\resources",
+      env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" }
     });
     assert.ok(winCandidates.some((p) => p.includes("orca-ide.png")));
+    assert.ok(
+      winCandidates.includes(
+        "C:\\Users\\alice\\AppData\\Local\\Programs\\orca\\resources\\app.asar.unpacked\\resources\\app-icons\\orca-blue.png"
+      )
+    );
+    assert.ok(
+      winCandidates.includes(
+        "C:\\Users\\alice\\AppData\\Local\\Programs\\orca\\resources\\app.asar.unpacked\\resources\\icon.png"
+      )
+    );
+  });
+
+  test("resolves Windows Orca CLI from resourcesPath, execPath, ORCA_CLI_COMMAND, and userData without hitting GUI orca.exe", () => {
+    const winResourcesBin =
+      "C:\\Users\\itako\\AppData\\Local\\Programs\\orca\\resources\\bin\\orca.exe";
+    const winUserDataCmd = "C:\\Users\\itako\\AppData\\Roaming\\Orca\\cli\\bin\\orca.cmd";
+    const winLocalAppDataBin =
+      "C:\\Users\\itako\\AppData\\Local\\Programs\\Orca\\resources\\bin\\orca.exe";
+
+    // 1. Packaged Windows worker (ORCA_CLI_COMMAND stripped by Orca plugin host, resourcesPath set)
+    assert.equal(
+      resolveDefaultOrcaCliCommand({
+        platform: "win32",
+        homeDir: "C:\\Users\\itako",
+        resourcesPath: "C:\\Users\\itako\\AppData\\Local\\Programs\\orca\\resources",
+        env: { ORCA_USER_DATA_PATH: "C:\\Users\\itako\\AppData\\Roaming\\Orca" },
+        existsSync: (p) => p === winResourcesBin || p === winUserDataCmd
+      }),
+      winResourcesBin
+    );
+
+    // 2. Derived from execPath when resourcesPath is omitted
+    assert.equal(
+      resolveDefaultOrcaCliCommand({
+        platform: "win32",
+        homeDir: "C:\\Users\\itako",
+        execPath: "C:\\Users\\itako\\AppData\\Local\\Programs\\orca\\Orca.exe",
+        env: {},
+        existsSync: (p) => p === winResourcesBin
+      }),
+      winResourcesBin
+    );
+
+    // 3. Explicit ORCA_CLI_COMMAND takes precedence when valid
+    assert.equal(
+      resolveDefaultOrcaCliCommand({
+        platform: "win32",
+        homeDir: "C:\\Users\\itako",
+        resourcesPath: "C:\\Users\\itako\\AppData\\Local\\Programs\\orca\\resources",
+        env: { ORCA_CLI_COMMAND: winUserDataCmd },
+        existsSync: (p) => p === winResourcesBin || p === winUserDataCmd
+      }),
+      winUserDataCmd
+    );
+
+    // 4. Stale non-existent ORCA_CLI_COMMAND path is ignored in favor of resources\bin\orca.exe
+    assert.equal(
+      resolveDefaultOrcaCliCommand({
+        platform: "win32",
+        homeDir: "C:\\Users\\itako",
+        resourcesPath: "C:\\Users\\itako\\AppData\\Local\\Programs\\orca\\resources",
+        env: { ORCA_CLI_COMMAND: "C:\\missing\\orca.exe" },
+        existsSync: (p) => p === winResourcesBin
+      }),
+      winResourcesBin
+    );
+
+    // 5. Dev/wrapper fallback via ORCA_USER_DATA_PATH\cli\bin\orca.cmd
+    assert.equal(
+      resolveDefaultOrcaCliCommand({
+        platform: "win32",
+        homeDir: "C:\\Users\\itako",
+        env: { ORCA_USER_DATA_PATH: "C:\\Users\\itako\\AppData\\Roaming\\Orca" },
+        existsSync: (p) => p === winUserDataCmd
+      }),
+      winUserDataCmd
+    );
+
+    // 6. Standard LOCALAPPDATA fallback when resourcesPath/execPath are absent
+    assert.equal(
+      resolveDefaultOrcaCliCommand({
+        platform: "win32",
+        homeDir: "C:\\Users\\itako",
+        env: { LOCALAPPDATA: "C:\\Users\\itako\\AppData\\Local" },
+        existsSync: (p) => p === winLocalAppDataBin
+      }),
+      winLocalAppDataBin
+    );
+
+    // 7. User setting override wins over automatic detection
+    const overridden = resolveConfigFromSettings(
+      { orcaCliCommand: "C:\\custom\\orca.cmd" },
+      {
+        platform: "win32",
+        homeDir: "C:\\Users\\itako",
+        resourcesPath: "C:\\Users\\itako\\AppData\\Local\\Programs\\orca\\resources",
+        env: {},
+        existsSync: (p) => p === winResourcesBin,
+        localOrcaIconCandidates: []
+      }
+    );
+    assert.equal(overridden.orcaCliCommand, "C:\\custom\\orca.cmd");
+  });
+
+  test("resolves Orca CLI for macOS/Linux and Tailscale CLI for Windows", () => {
+    assert.equal(
+      resolveDefaultOrcaCliCommand({
+        platform: "darwin",
+        homeDir: "/Users/alice",
+        resourcesPath: "/Applications/Orca.app/Contents/Resources",
+        env: {},
+        existsSync: (p) => p === "/Applications/Orca.app/Contents/Resources/bin/orca"
+      }),
+      "/Applications/Orca.app/Contents/Resources/bin/orca"
+    );
+
+    assert.equal(
+      resolveDefaultOrcaCliCommand({
+        platform: "linux",
+        homeDir: "/home/alice",
+        resourcesPath: "/opt/Orca/resources",
+        env: {},
+        existsSync: (p) => p === "/opt/Orca/resources/bin/orca-ide"
+      }),
+      "/opt/Orca/resources/bin/orca-ide"
+    );
+
+    assert.equal(
+      resolveDefaultTailscaleCommand({
+        platform: "win32",
+        env: { ProgramFiles: "C:\\Program Files" },
+        existsSync: (p) => p === "C:\\Program Files\\Tailscale\\tailscale.exe"
+      }),
+      "C:\\Program Files\\Tailscale\\tailscale.exe"
+    );
+
+    assert.equal(
+      resolveDefaultTailscaleCommand({
+        platform: "win32",
+        env: { ProgramFiles: "C:\\Program Files" },
+        existsSync: () => false
+      }),
+      "tailscale"
+    );
   });
 
   test("builds public URLs with port 443 omitted and non-443 ports included", () => {

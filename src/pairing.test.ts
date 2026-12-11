@@ -121,4 +121,41 @@ describe("pairing.ts", () => {
       }
     );
   });
+
+  test("invokes resolved Windows resources/bin/orca.exe CLI command cleanly", async () => {
+    const winCli = "C:\\Users\\itako\\AppData\\Local\\Programs\\orca\\resources\\bin\\orca.exe";
+    const calls: Array<{ cmd: string; args: readonly string[] }> = [];
+    const res = await generateWssPairingLink({
+      orcaCliCommand: winCli,
+      wssAddress: "wss://desktop-sh4vmeq.tailbb8253.ts.net",
+      publicOrigin: "https://desktop-sh4vmeq.tailbb8253.ts.net",
+      nowMs: 5555,
+      runner: async (cmd, args) => {
+        calls.push({ cmd, args });
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              available: true,
+              pairingUrl: "orca://pair?code=win-sample-token",
+              endpoint: "wss://desktop-sh4vmeq.tailbb8253.ts.net",
+              deviceId: "win-dev-1"
+            }
+          }),
+          stderr: ""
+        };
+      }
+    });
+
+    assert.deepEqual(calls, [
+      {
+        cmd: winCli,
+        args: ["pair", "--address", "wss://desktop-sh4vmeq.tailbb8253.ts.net", "--json"]
+      }
+    ]);
+    assert.equal(
+      res.webClientUrl,
+      "https://desktop-sh4vmeq.tailbb8253.ts.net/web-index.html#pairing=orca%3A%2F%2Fpair%3Fcode%3Dwin-sample-token"
+    );
+  });
 });
