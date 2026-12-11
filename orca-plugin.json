@@ -1,0 +1,159 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "web-pwa",
+  "name": "Web PWA",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "Tailscale Serve HTTPS/WSS reverse proxy and custom-named PWA wrapper for Orca Web.",
+  "repository": "https://github.com/itakosu55/orca-plugin-web-pwa",
+  "icon": "assets/icon.png",
+  "engines": {
+    "orca": ">=1.4.274"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/main.ts",
+  "capabilities": [
+    { "kind": "settings:own" },
+    { "kind": "storage:own" },
+    { "kind": "notifications:show" }
+  ],
+  "contributes": {
+    "statusBarItems": [
+      {
+        "id": "status",
+        "text": "PWA: Starting",
+        "icon": "globe",
+        "tone": "neutral",
+        "tooltip": "Web PWA status",
+        "command": "web-pwa.openPanel"
+      }
+    ],
+    "panels": [
+      {
+        "id": "dashboard",
+        "title": "Web PWA",
+        "icon": {
+          "path": "M12 2a10 10 0 1 0 10 10M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10",
+          "viewBox": "0 0 24 24",
+          "mode": "stroke"
+        },
+        "ui": "components",
+        "entry": "src/panel.tsx"
+      }
+    ],
+    "commands": [
+      {
+        "id": "web-pwa.openPanel",
+        "title": "Web PWA: Show Status"
+      },
+      {
+        "id": "web-pwa.enableServe",
+        "title": "Web PWA: Enable Tailscale Serve"
+      },
+      {
+        "id": "web-pwa.disableServe",
+        "title": "Web PWA: Disable Tailscale Serve"
+      },
+      {
+        "id": "web-pwa.refresh",
+        "title": "Web PWA: Refresh Status"
+      }
+    ],
+    "settings": [
+      {
+        "key": "appName",
+        "title": "PWA App Name",
+        "description": "Custom display name for the installed PWA (leave blank to use the device name automatically).",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "shortName",
+        "title": "PWA Short Name",
+        "description": "Short name shown under the app icon on home screens (leave blank to reuse the resolved PWA App Name).",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "themeColor",
+        "title": "Theme Color",
+        "description": "Hex theme color injected into the HTML theme-color meta tag and web app manifest.",
+        "type": "string",
+        "default": "#0B1120"
+      },
+      {
+        "key": "backgroundColor",
+        "title": "Background Color",
+        "description": "Hex splash background color in manifest.webmanifest.",
+        "type": "string",
+        "default": "#0B1120"
+      },
+      {
+        "key": "httpsPort",
+        "title": "Tailscale Serve HTTPS Port",
+        "description": "Tailscale Serve HTTPS port on your tailnet DNS name (443 by default; change to e.g. 8443 if 443 is already used).",
+        "type": "integer",
+        "default": 443,
+        "minimum": 1,
+        "maximum": 65535
+      },
+      {
+        "key": "proxyPort",
+        "title": "Local Proxy Port",
+        "description": "Loopback-only (127.0.0.1) port for the local PWA reverse proxy.",
+        "type": "integer",
+        "default": 6769,
+        "minimum": 1024,
+        "maximum": 65535
+      },
+      {
+        "key": "upstreamPort",
+        "title": "Upstream Orca Web Port",
+        "description": "Local loopback port where Orca Desktop serves Orca Web.",
+        "type": "integer",
+        "default": 6768,
+        "minimum": 1,
+        "maximum": 65535
+      },
+      {
+        "key": "autoManageTailscaleServe",
+        "title": "Automatically Manage Tailscale Serve",
+        "description": "Opt-in: automatically configure Tailscale Serve for httpsPort on activate and remove only that port on deactivate (refuses on port conflict).",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "customIconPath",
+        "title": "Custom PNG Icon Path",
+        "description": "Optional path to a local PNG file to override the built-in PWA PNG icons.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "language",
+        "title": "Language",
+        "description": "Display language for the Web PWA panel, status bar, and notifications.",
+        "type": "string",
+        "default": "auto",
+        "enum": ["auto", "en", "ja"],
+        "enumLabels": ["Auto (follow Orca / system)", "English", "日本語"]
+      },
+      {
+        "key": "orcaCliCommand",
+        "title": "Orca CLI Command Override",
+        "description": "Optional path or command name for the Orca CLI (leave blank for automatic detection).",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "tailscaleCommand",
+        "title": "Tailscale CLI Command Override",
+        "description": "Optional path or command name for the Tailscale CLI (leave blank for automatic detection).",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  }
+}

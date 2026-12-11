@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Orca Web PWA">
+  <title>Orca Web PWA</title>
+  <defs>
+    <linearGradient id="bg" x1="12%" y1="0%" x2="88%" y2="100%">
+      <stop offset="0%" stop-color="#172542" />
+      <stop offset="55%" stop-color="#0F172A" />
+      <stop offset="100%" stop-color="#0B1120" />
+    </linearGradient>
+    <radialGradient id="glow" cx="30%" cy="22%" r="70%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#0B1120" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="cyanArc" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7DD3FC" />
+      <stop offset="100%" stop-color="#0EA5E9" />
+    </linearGradient>
+  </defs>
+
+  <rect x="10" y="10" width="236" height="236" rx="52" fill="url(#bg)" />
+  <rect x="10" y="10" width="236" height="236" rx="52" fill="url(#glow)" />
+  <rect x="12" y="12" width="232" height="232" rx="50" fill="none" stroke="#94A3B8" stroke-opacity="0.24" stroke-width="3" />
+
+  <!-- Outer stylized globe rings -->
+  <circle cx="128" cy="128" r="68" fill="none" stroke="url(#cyanArc)" stroke-width="7" stroke-opacity="0.92" />
+  <ellipse cx="128" cy="128" rx="34" ry="68" fill="none" stroke="#38BDF8" stroke-width="5.5" stroke-opacity="0.72" />
+  <line x1="62" y1="128" x2="194" y2="128" stroke="#38BDF8" stroke-width="5.5" stroke-opacity="0.65" stroke-linecap="round" />
+
+  <!-- Secure PWA app badge in bottom-right -->
+  <rect x="136" y="136" width="66" height="66" rx="18" fill="#0B1120" stroke="#7DD3FC" stroke-width="5" />
+  <path d="M169 152v24m0 0-10-10m10 10 10-10" fill="none" stroke="#F8FAFC" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round" />
+  <line x1="154" y1="186" x2="184" y2="186" stroke="#38BDF8" stroke-width="5.5" stroke-linecap="round" />
+</svg>
