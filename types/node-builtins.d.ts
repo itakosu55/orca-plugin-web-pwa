@@ -17,8 +17,11 @@ declare interface Buffer extends Uint8Array {
   indexOf(value: number | string, byteOffset?: number): number;
   subarray(start?: number, end?: number): Buffer;
   equals(otherBuffer: Uint8Array): boolean;
+  readUInt16LE(offset: number): number;
   readUInt32BE(offset: number): number;
+  readUInt32LE(offset: number): number;
   writeUInt32BE(value: number, offset: number): number;
+  writeUInt32LE(value: number, offset: number): number;
   writeUInt16LE(value: number, offset: number): number;
   copy(target: Uint8Array, targetStart?: number, sourceStart?: number, sourceEnd?: number): number;
 }

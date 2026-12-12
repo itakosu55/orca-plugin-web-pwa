@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "web-pwa",
   "name": "Web PWA",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT",
   "description": "Tailscale Serve HTTPS/WSS reverse proxy and custom-named PWA wrapper for Orca Web.",
   "repository": "https://github.com/itakosu55/orca-plugin-web-pwa",

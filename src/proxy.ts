@@ -4,7 +4,11 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildDerivedPwaIconsFromPng, readPngDimensions } from "./png.ts";
+import {
+  buildDerivedPwaIconsFromPng,
+  buildFaviconIcoFromPng,
+  readPngDimensions
+} from "./png.ts";
 import type { IconSource, UpstreamHealthStatus } from "./protocol.ts";
 
 export interface ProxyRuntimeConfig {
@@ -306,7 +310,7 @@ export function rewriteHtmlForPwa(
 }
 
 interface StaticAssetMap {
-  favicon: Buffer;
+  faviconIco: Buffer;
   iconSvg: Buffer;
   icon192: Buffer;
   icon512: Buffer;
@@ -351,10 +355,11 @@ function resolveEffectiveIconCandidates(
 }
 
 function loadAssetsFromDisk(assetsDir: string): StaticAssetMap {
+  const icon192 = fs.readFileSync(path.join(assetsDir, "pwa-icon-192.png"));
   return {
-    favicon: fs.readFileSync(path.join(assetsDir, "favicon.ico")),
+    faviconIco: buildFaviconIcoFromPng(icon192),
     iconSvg: fs.readFileSync(path.join(assetsDir, "pwa-icon.svg")),
-    icon192: fs.readFileSync(path.join(assetsDir, "pwa-icon-192.png")),
+    icon192,
     icon512: fs.readFileSync(path.join(assetsDir, "pwa-icon-512.png")),
     iconMaskable512: fs.readFileSync(path.join(assetsDir, "pwa-icon-maskable-512.png")),
     appleTouchIcon: fs.readFileSync(path.join(assetsDir, "apple-touch-icon.png"))
@@ -644,7 +649,7 @@ export class PwaReverseProxy {
       .update(this.assets.iconMaskable512)
       .update(this.assets.appleTouchIcon)
       .update(this.assets.iconSvg)
-      .update(this.assets.favicon)
+      .update(this.assets.faviconIco)
       .digest("hex")
       .slice(0, 10);
 
@@ -652,7 +657,7 @@ export class PwaReverseProxy {
       cacheKey,
       iconSource: "bundled",
       versionHash: hash,
-      faviconIco: this.assets.favicon,
+      faviconIco: this.assets.faviconIco,
       iconSvg: this.assets.iconSvg,
       icon192: this.assets.icon192,
       icon512: this.assets.icon512,

@@ -5,7 +5,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { decodePngRgba, encodePngRgba, readPngDimensions } from "./png.ts";
+import { decodePngRgba, encodePngRgba, PNG_SIGNATURE, readPngDimensions } from "./png.ts";
 import {
   buildManifestJson,
   buildServiceWorkerJs,
@@ -13,6 +13,24 @@ import {
   PwaReverseProxy,
   rewriteHtmlForPwa
 } from "./proxy.ts";
+
+function assertValidFaviconIco(ico: Buffer): void {
+  assert.ok(ico.length > 22);
+  assert.equal(ico.readUInt16LE(0), 0);
+  assert.equal(ico.readUInt16LE(2), 1);
+  assert.equal(ico.readUInt16LE(4), 1);
+  assert.equal(ico[6], 32);
+  assert.equal(ico[7], 32);
+  assert.equal(ico[8], 0);
+  assert.equal(ico[9], 0);
+  assert.equal(ico.readUInt16LE(10), 1);
+  assert.equal(ico.readUInt16LE(12), 32);
+  assert.equal(ico.readUInt32LE(14), ico.length - 22);
+  assert.equal(ico.readUInt32LE(18), 22);
+  const embedded = ico.subarray(22);
+  assert.equal(embedded.subarray(0, 8).equals(PNG_SIGNATURE), true);
+  assert.deepEqual(readPngDimensions(embedded), { width: 32, height: 32 });
+}
 
 function httpGet(
   port: number,
@@ -316,7 +334,8 @@ describe("proxy.ts", () => {
 
       const favRes = await httpGet(proxyPort, "/favicon.ico");
       assert.equal(favRes.status, 200);
-      assert.ok(favRes.body.length > 0);
+      assert.equal(favRes.headers["content-type"], "image/x-icon");
+      assertValidFaviconIco(favRes.body);
 
       // 4. Dynamic config update without restart
       await proxy.updateConfig({
@@ -627,9 +646,19 @@ describe("proxy.ts", () => {
       const touchRes = await httpGet(port, "/pwa-icons/apple-touch-icon.png");
       assert.deepEqual(readPngDimensions(touchRes.body), { width: 180, height: 180 });
 
+      const localFavRes = await httpGet(port, "/favicon.ico");
+      assert.equal(localFavRes.status, 200);
+      assert.equal(localFavRes.headers["content-type"], "image/x-icon");
+      assertValidFaviconIco(localFavRes.body);
+
       // Switching to edge-to-edge custom icon still keeps foreground inside safe circle AND preserves prior versioned URL bytes
       const oldIcon192Url = manifest.icons[0].src;
+      const oldVersionMatch = /\?v=([a-f0-9]+)$/.exec(oldIcon192Url);
+      assert.ok(oldVersionMatch);
+      const oldVersion = oldVersionMatch[1];
       const oldBytesBeforeSwitch = (await httpGet(port, oldIcon192Url)).body;
+      const oldFavBeforeSwitch = (await httpGet(port, `/favicon.ico?v=${oldVersion}`)).body;
+      assert.equal(oldFavBeforeSwitch.equals(localFavRes.body), true);
 
       await proxy.updateConfig({
         ...proxy.getConfig(),
@@ -640,11 +669,26 @@ describe("proxy.ts", () => {
       assert.equal(oldFetch.status, 200);
       assert.equal(oldFetch.body.equals(oldBytesBeforeSwitch), true);
 
+      const pinnedFavFetch = await httpGet(port, `/favicon.ico?v=${oldVersion}`);
+      assert.equal(pinnedFavFetch.status, 200);
+      assert.equal(pinnedFavFetch.headers["content-type"], "image/x-icon");
+      assert.equal(pinnedFavFetch.body.equals(oldFavBeforeSwitch), true);
+
       const newManifest = JSON.parse(
         (await httpGet(port, "/manifest.webmanifest")).body.toString("utf8")
       ) as { icons: Array<{ src: string }> };
       const newBytes = (await httpGet(port, newManifest.icons[0].src)).body;
       assert.equal(newBytes.equals(oldBytesBeforeSwitch), false);
+
+      const customFavRes = await httpGet(port, "/favicon.ico");
+      assert.equal(customFavRes.status, 200);
+      assert.equal(customFavRes.headers["content-type"], "image/x-icon");
+      assertValidFaviconIco(customFavRes.body);
+      assert.equal(customFavRes.body.equals(localFavRes.body), false);
+
+      const staleFavRes = await httpGet(port, "/favicon.ico?v=stale000");
+      assert.equal(staleFavRes.status, 302);
+      assert.match(String(staleFavRes.headers.location), /^\/favicon\.ico\?v=[a-f0-9]+$/);
 
       const customMaskRes = await httpGet(port, "/pwa-icons/icon-maskable-512.png");
       const customMask = decodePngRgba(customMaskRes.body);

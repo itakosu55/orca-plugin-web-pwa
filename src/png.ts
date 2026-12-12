@@ -496,30 +496,89 @@ export function encodePngRgba(width: number, height: number, rgba: Uint8Array): 
  * Wraps a single PNG icon (e.g., 32x32) inside a standard PNG-in-ICO container.
  */
 export function encodeIcoFromPng(pngBuf: Buffer, width: number, height: number): Buffer {
+  if (!Number.isInteger(width) || width < 1 || width > 256) {
+    throw new Error(`Invalid ICO width: ${width}`);
+  }
+  if (!Number.isInteger(height) || height < 1 || height > 256) {
+    throw new Error(`Invalid ICO height: ${height}`);
+  }
+
   const out = Buffer.alloc(22 + pngBuf.length);
   out.writeUInt16LE(0, 0); // reserved
   out.writeUInt16LE(1, 2); // type 1 = ICO
   out.writeUInt16LE(1, 4); // count = 1 image
-  out[6] = width >= 256 ? 0 : width;
-  out[7] = height >= 256 ? 0 : height;
+  out[6] = width === 256 ? 0 : width;
+  out[7] = height === 256 ? 0 : height;
   out[8] = 0; // color palette count
   out[9] = 0; // reserved
   out.writeUInt16LE(1, 10); // color planes
   out.writeUInt16LE(32, 12); // bits per pixel
-  out.writeUInt32BE(0, 14);
-  out.writeUInt32BE(0, 18);
-  // ICO directory uses little-endian uint32 for size and offset
-  const size = pngBuf.length >>> 0;
-  out[14] = size & 0xff;
-  out[15] = (size >>> 8) & 0xff;
-  out[16] = (size >>> 16) & 0xff;
-  out[17] = (size >>> 24) & 0xff;
-  out[18] = 22;
-  out[19] = 0;
-  out[20] = 0;
-  out[21] = 0;
+  out.writeUInt32LE(pngBuf.length >>> 0, 14); // bytesInRes
+  out.writeUInt32LE(22, 18); // imageOffset
   pngBuf.copy(out, 22);
   return out;
+}
+
+function isRgba8Png(buf: Buffer): boolean {
+  return buf.length >= 26 && buf[24] === 8 && buf[25] === 6;
+}
+
+function assertValidPngChunkCrcs(buf: Buffer): void {
+  let offset = 8;
+  while (offset + 12 <= buf.length) {
+    const len = buf.readUInt32BE(offset);
+    const typeBytes = buf.subarray(offset + 4, offset + 8);
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > buf.length) {
+      throw new Error("Truncated PNG chunk");
+    }
+    const expectedCrc = crc32(typeBytes, buf.subarray(dataStart, dataEnd));
+    const actualCrc = buf.readUInt32BE(dataEnd);
+    if (actualCrc !== expectedCrc) {
+      throw new Error(`PNG chunk ${typeBytes.toString("ascii")} CRC mismatch`);
+    }
+    if (typeBytes.toString("ascii") === "IEND") {
+      return;
+    }
+    offset = dataEnd + 4;
+  }
+  throw new Error("PNG missing IEND chunk");
+}
+
+function selectRgba8PngForIco(sourceBuffer: Buffer, decoded: DecodedPng): Buffer {
+  assertValidPngChunkCrcs(sourceBuffer);
+  if (isRgba8Png(sourceBuffer)) {
+    return sourceBuffer;
+  }
+  return encodePngRgba(decoded.width, decoded.height, decoded.rgba);
+}
+
+/**
+ * Validates a PNG buffer (1..256px) and wraps it as a 32bpp RGBA8 PNG-in-ICO container.
+ */
+export function wrapPngAsIco(pngBuf: Buffer): Buffer {
+  const decoded = decodePngRgba(pngBuf);
+  if (decoded.width < 1 || decoded.width > 256 || decoded.height < 1 || decoded.height > 256) {
+    throw new Error(`PNG dimensions ${decoded.width}x${decoded.height} exceed ICO 256x256 limit`);
+  }
+  return encodeIcoFromPng(selectRgba8PngForIco(pngBuf, decoded), decoded.width, decoded.height);
+}
+
+function buildFaviconIcoFromDecoded(sourceBuffer: Buffer, decoded: DecodedPng): Buffer {
+  if (decoded.width === 32 && decoded.height === 32) {
+    return encodeIcoFromPng(selectRgba8PngForIco(sourceBuffer, decoded), 32, 32);
+  }
+  const icon32 = encodePngRgba(32, 32, fitContainRgba(decoded.rgba, decoded.width, decoded.height, 32));
+  return encodeIcoFromPng(icon32, 32, 32);
+}
+
+/**
+ * Decodes any valid PNG buffer, fits it into a 32x32 PNG, and wraps it as a standard ICO.
+ */
+export function buildFaviconIcoFromPng(sourceBuffer: Buffer): Buffer {
+  const decoded = decodePngRgba(sourceBuffer);
+  return buildFaviconIcoFromDecoded(sourceBuffer, decoded);
 }
 
 /**
@@ -900,8 +959,7 @@ export function buildDerivedPwaIconsFromPng(
       ? sourceBuffer
       : encodePngRgba(192, 192, fitContainRgba(rgba, width, height, 192));
 
-  const icon32 = encodePngRgba(32, 32, fitContainRgba(rgba, width, height, 32));
-  const faviconIco = encodeIcoFromPng(icon32, 32, 32);
+  const faviconIco = buildFaviconIcoFromDecoded(sourceBuffer, decoded);
 
   const gradient = deriveBackgroundGradient(square512, 512, 512, options.backgroundColor);
 
